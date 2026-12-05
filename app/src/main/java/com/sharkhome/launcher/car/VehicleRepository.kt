@@ -82,7 +82,7 @@ class VehicleRepository(
             var n = 0
             while (isActive) {
                 val t0 = android.os.SystemClock.elapsedRealtime()
-                pollOnce()
+                try { pollOnce() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (t: Throwable) { Log.e(TAG, "poll failed: $t") }
                 val took = android.os.SystemClock.elapsedRealtime() - t0
                 if (n++ % 60 == 0) Log.e(TAG, "poll: full pass took $took ms")
                 delay(if (uiVisible) (1000L - took).coerceAtLeast(250L) else 10_000L)
@@ -92,7 +92,7 @@ class VehicleRepository(
         // don't wait for the slow pass. Indicators flash at ~1.5 Hz and the speed should look live.
         scope.launch(Dispatchers.IO) {
             while (isActive) {
-                if (uiVisible) pollFast()
+                if (uiVisible) try { pollFast() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (t: Throwable) { Log.e(TAG, "fast poll failed: $t") }
                 delay(FAST_MS)
             }
         }

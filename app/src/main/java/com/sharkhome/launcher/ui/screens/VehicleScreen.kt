@@ -88,6 +88,7 @@ private enum class SettingsTab(val label: String, val icon: Ic) {
     DIAGNOSTICS("Diagnostics", Ic.Diagnostics),
     TEST("Test", Ic.Sliders),
     UPDATES("Updates", Ic.About),
+    HOME_ASSISTANT("Home Assistant", Ic.HomeAssistant),
 }
 
 /** Settings: the things you set up once. A tab strip across the top, one page below. */
@@ -107,8 +108,11 @@ fun SettingsScreen(onNavigate: (Screen) -> Unit, initialTab: Int = 0) {
                 SettingsTab.INSTALL -> InstallScreen()
                 SettingsTab.STARTUP -> AdvancedSettingsScreen(onNavigate, part = 1)
                 SettingsTab.DIAGNOSTICS -> Box(Modifier.padding(top = 8.dp)) { DiagnosticsTab() }
-                SettingsTab.TEST -> Box(Modifier.padding(top = 8.dp)) { TestLabScreen() }
+                SettingsTab.TEST -> Box(Modifier.padding(top = 8.dp)) { TestLabScreen(onOpenCluster = { onNavigate(Screen.CLUSTER) }) }
                 SettingsTab.UPDATES -> Box(Modifier.padding(top = 8.dp)) { AboutTab() }
+                SettingsTab.HOME_ASSISTANT -> Box(Modifier.padding(top = 8.dp)) {
+                    HomeAssistantSettingsTab(onOpenHaTab = { onNavigate(Screen.HA_TAB) })
+                }
             }
         }
     }
@@ -193,16 +197,18 @@ private fun VehicleTab() {
                 T(android.os.Build.DISPLAY.take(24), 14, color = C.InkMuted)
             }
             T(adapterStatus, 14, color = C.InkMuted, maxLines = 2)
-            LazyColumn(Modifier.weight(1f)) {
+            LazyColumn(Modifier.weight(1f), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 12.dp)) {
                 items(c.carAdapter.adapters.values.toList()) { a ->
-                    ProbeRow(a.name, a.descriptor ?: a.error ?: "", if (a.iface != null) Status.OK else Status.OFF)
+                    // Same plain names and wording as Settings > Diagnostics.
+                    val detail = if (a.iface != null) (a.descriptor ?: "") else if (a.error.isNullOrBlank() || a.error.contains("no adapter", true)) "Not provided by this car" else a.error
+                    ProbeRow(adapterTitle(a.name), detail, if (a.iface != null) Status.OK else Status.OFF)
                 }
-                items(c.bydAuto.loaded().keys.toList()) { k -> ProbeRow("bydauto $k", "loaded", Status.OK) }
+                items(c.bydAuto.loaded().keys.toList()) { k -> ProbeRow("BYD device: $k", "Ready to use", Status.OK) }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                DButton("Run probe again", { c.vehicle.reprobe() }, Modifier.weight(1f))
+                DButton("Check again", { c.vehicle.reprobe() }, Modifier.weight(1f))
                 val ctx = LocalContext.current
-                DButton("Export report", {
+                DButton("Save report", {
                     Toast.makeText(ctx, ReportExporter.save(ctx, c.vehicle.report()), Toast.LENGTH_LONG).show()
                 }, Modifier.weight(1f), style = BtnStyle.Primary)
             }
@@ -307,12 +313,43 @@ private fun DisplayTab() {
             val pos = listOf("left", "right", "top", "bottom")
             Segmented(listOf("Left", "Right", "Top", "Bottom"), pos.indexOf(p.navPosition).coerceAtLeast(0), { p.navPosition = pos[it] }, Modifier.width(460.dp))
         }
+        SettingRow("Font size", "Text size across the whole app. Normal is the default; Small is the original, smaller size") {
+            Segmented(com.sharkhome.launcher.ui.SizeLabels, p.fontSize, { p.fontSize = it }, Modifier.width(620.dp))
+        }
+        SettingRow("Menu & sidebar size", "Size of the navigation sidebar and the slide-out menu. Normal is the default; Small is the original, smaller size") {
+            Segmented(com.sharkhome.launcher.ui.SizeLabels, p.uiSize, { p.uiSize = it }, Modifier.width(620.dp))
+        }
+        SettingRow(
+            "Home screen grid size",
+            "${GridPreset.fromId(p.homeGridSize).label} · Rescales your current widgets automatically (also changeable in Edit Home Layout)",
+        ) {
+            val cur = GridPreset.fromId(p.homeGridSize)
+            Segmented(
+                GridPreset.entries.map { it.shortLabel },
+                cur.ordinal,
+                { idx ->
+                    val next = GridPreset.entries[idx]
+                    if (next != cur) {
+                        val existing = (if (p.homeGrid != null) parseGrid(p.homeGrid!!, cur.cols, cur.rows)
+                        else rescaleGrid(migrateColumns(p.homeLayout), GRID_COLS, GRID_ROWS, cur.cols, cur.rows))
+                            // DEFAULT_GRID is written for the 12 × 8 grid, so scale it from there.
+                            .ifEmpty { rescaleGrid(parseGrid(DEFAULT_GRID), GRID_COLS, GRID_ROWS, cur.cols, cur.rows) }
+                        val sw = switchGridLayout(existing, cur, next, p.homeGridBase, p.homeGridBaseSize)
+                        p.homeGridBase = sw.base
+                        p.homeGridBaseSize = sw.baseSize
+                        p.homeGridSize = next.id
+                        p.homeGrid = serializeGrid(sw.widgets)
+                    }
+                },
+                Modifier.width(480.dp),
+            )
+        }
         SettingRow("Speedometer readout source", if (p.useGpsSpeed) "GPS speed (satellite)" else "CAN wheel speed (vehicle cluster)") {
             Segmented(
                 listOf("CAN Wheel Speed", "GPS Speed"),
                 if (p.useGpsSpeed) 1 else 0,
                 { p.useGpsSpeed = (it == 1) },
-                Modifier.width(360.dp),
+                Modifier.width(480.dp),
             )
         }
         SettingRow("Full screen mode", "Hide BYD's bottom system bar for an edge-to-edge launcher") {
@@ -320,7 +357,7 @@ private fun DisplayTab() {
                 listOf("Hidden (Full screen)", "Standard"),
                 if (p.fullScreenMode) 0 else 1,
                 { p.fullScreenMode = (it == 0) },
-                Modifier.width(360.dp),
+                Modifier.width(480.dp),
             )
         }
         SettingRow("Theme", "Auto follows the car's own light or dark theme") {
@@ -360,22 +397,31 @@ private fun DisplayTab() {
         SettingRow("Navigation app", all.firstOrNull { it.pkg == p.navPackage }?.label ?: "Any map app") {
             SmallButton(if (showNavPicker) "Close" else "Choose", { showNavPicker = !showNavPicker })
         }
-        SettingRow("Map widget source", "Auto projects Android Auto when Google Maps / Waze or routing is active") {
+        SettingRow("Map widget source", "Auto projects Android Auto / CarPlay maps when connected or routing") {
             val sources = listOf("auto", "androidauto", "osm")
             Segmented(
-                listOf("Auto (AA maps)", "Always AA", "Local map"),
+                listOf("Auto (AA / CP)", "Always AA / CP", "Local map"),
                 sources.indexOf(p.mapSource).coerceAtLeast(0),
                 { p.mapSource = sources[it]; c.media.clearProjectionError() },
                 Modifier.width(460.dp),
             )
         }
-        SettingRow("Android Auto map projection", "Map Only shows Google Maps / Waze without media apps; Full AA mirrors the AA screen") {
+        SettingRow("Android Auto / CarPlay projection", "Map Only shows the navigation map without media apps; Full Screen mirrors the full display") {
             val modes = listOf("cluster", "main", "tbt")
             Segmented(
-                listOf("Map Only (AA)", "Full AA Screen", "Turn-by-Turn"),
+                listOf("Map Only", "Full Screen", "Turn-by-Turn"),
                 modes.indexOf(p.aaProjectionMode).coerceAtLeast(0),
                 { p.aaProjectionMode = modes[it]; c.media.clearProjectionError() },
                 Modifier.width(460.dp),
+            )
+        }
+        SettingRow("Android Auto / CarPlay scaling", "Auto uses Fill for Map Only and Fit for Full Screen; Fit keeps 100% of the view uncropped") {
+            val scales = listOf("auto", "fit", "fill")
+            Segmented(
+                listOf("Auto", "Fit", "Fill"),
+                scales.indexOf(p.aaProjectionScale).coerceAtLeast(0),
+                { p.aaProjectionScale = scales[it] },
+                Modifier.width(360.dp),
             )
         }
         if (showNavPicker) {
@@ -393,9 +439,6 @@ private fun DisplayTab() {
         }
         SettingRow("Work address", "Used by the Work button") {
             TextBox(p.workAddress, { p.workAddress = it }, Modifier.width(560.dp))
-        }
-        SettingRow("Max wading depth (mm)", "Shown on the Off-road page. Check your owner's manual") {
-            TextBox(if (p.wadingDepthMm > 0) p.wadingDepthMm.toString() else "", { p.wadingDepthMm = it.filter(Char::isDigit).take(4).toIntOrNull() ?: 0 }, Modifier.width(200.dp), numeric = true)
         }
     }
 }
@@ -436,7 +479,7 @@ private fun DiagnosticsTab() {
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Txt("Diagnostics", 32, FontWeight.Medium)
-            Segmented(listOf("System Diagnostics", "Car Explorer"), subTab, { subTab = it }, Modifier.width(420.dp))
+            Segmented(listOf("System Diagnostics", "Car Explorer"), subTab, { subTab = it }, Modifier.width(500.dp))
         }
         if (subTab == 1) {
             ExplorerScreen()
@@ -463,18 +506,43 @@ private fun DiagnosticsSystemView() {
     Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
         Column(Modifier.width(560.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Txt("Car connection", 24, FontWeight.Medium)
+            // The answer first, in plain words: is the car talking to the app, and what isn't answering?
+            val adapterList = c.carAdapter.adapters.values.toList()
+            val okCount = adapterList.count { it.iface != null }
+            val missing = adapterList.filter { it.iface == null }.map { adapterTitle(it.name).substringBefore(" (") }
+            Panel(Modifier.fillMaxWidth(), spacing = 6.dp) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(Modifier.size(14.dp).clip(CircleShape).background(if (adapterList.isEmpty()) C.Alert else if (missing.isEmpty()) C.Ok else C.Warn))
+                    Txt(
+                        when {
+                            adapterList.isEmpty() -> "Not connected to the car yet"
+                            missing.isEmpty() -> "Everything is connected"
+                            else -> "$okCount of ${adapterList.size} car connections working"
+                        },
+                        18, FontWeight.Medium,
+                    )
+                }
+                if (missing.isNotEmpty() && adapterList.isNotEmpty()) {
+                    Txt("Not answering on this car: ${missing.joinToString(", ")}. Features that need them stay hidden; that's normal for some models.", 14, color = C.Text2, maxLines = 3)
+                }
+                Txt(
+                    "GPS ${if (motion.hasGps) "working" else "no signal yet"}  ·  Tilt sensor ${if (motion.hasTiltSensor) "working" else "not found"}  ·  Now-playing access ${if (mediaAccess) "allowed" else "not allowed"}",
+                    14, color = C.Text2, maxLines = 2,
+                )
+            }
             Panel(Modifier.weight(1f).fillMaxWidth(), spacing = 0.dp) {
                 Txt(adapterStatus, 15, color = C.Text2, maxLines = 2, modifier = Modifier.padding(bottom = 8.dp))
                 LazyColumn {
-                    val adapters = c.carAdapter.adapters.values.toList()
+                    val adapters = adapterList
                     items(adapters) { a ->
-                        ProbeRow(a.name, a.descriptor ?: a.error ?: "", if (a.iface != null) Status.OK else Status.OFF)
+                        val detail = if (a.iface != null) (a.descriptor ?: "") else if (a.error.isNullOrBlank() || a.error.contains("no adapter", true)) "Not provided by this car" else a.error
+                        ProbeRow(adapterTitle(a.name), detail, if (a.iface != null) Status.OK else Status.OFF)
                     }
                     val loaded = c.bydAuto.loaded()
                     val failed = c.bydAuto.failed()
-                    items(loaded.keys.toList()) { k -> ProbeRow("bydauto $k", "loaded", Status.OK) }
-                    items(failed.keys.toList()) { k -> ProbeRow("bydauto $k", failed[k] ?: "", Status.OFF) }
-                    item { ProbeRow("Media sessions", "notification listener", if (mediaAccess) Status.OK else Status.OFF) }
+                    items(loaded.keys.toList()) { k -> ProbeRow("BYD device: $k", "Ready to use", Status.OK) }
+                    items(failed.keys.toList()) { k -> ProbeRow("BYD device: $k", failed[k] ?: "", Status.OFF) }
+                    item { ProbeRow("Now-playing access", "Lets the app show what's playing", if (mediaAccess) Status.OK else Status.OFF) }
                     item {
                         val appDetail = when {
                             !aaAppReady -> "IAndroidAutoAppManager unavailable"
@@ -482,7 +550,7 @@ private fun DiagnosticsSystemView() {
                             aaConnected -> "AA session active"
                             else -> "IAndroidAutoAppManager ready · idle"
                         }
-                        ProbeRow("Android Auto App", appDetail, if (aaAppReady) Status.OK else Status.OFF)
+                        ProbeRow("Android Auto: status", appDetail, if (aaAppReady) Status.OK else Status.OFF)
                     }
                     item {
                         val videoDetail = when {
@@ -490,18 +558,19 @@ private fun DiagnosticsSystemView() {
                             aaSvcReady -> "IAndroidAutoServiceManager connected"
                             else -> "IAndroidAutoServiceManager unavailable"
                         }
-                        ProbeRow("Android Auto Video", videoDetail, if (aaSvcReady && aaProjectionError == null) Status.OK else Status.OFF)
+                        ProbeRow("Android Auto: map video", videoDetail, if (aaSvcReady && aaProjectionError == null) Status.OK else Status.OFF)
                     }
-                    item { ProbeRow("GPS", "location", if (motion.hasGps) Status.OK else Status.OFF) }
-                    item { ProbeRow("Tilt sensor", "accelerometer", if (motion.hasTiltSensor) Status.OK else Status.OFF) }
+                    item { ProbeRow("GPS", "Position, speed and heading", if (motion.hasGps) Status.OK else Status.OFF) }
+                    item { ProbeRow("Tilt sensor", "Pitch and roll (accelerometer)", if (motion.hasTiltSensor) Status.OK else Status.OFF) }
                 }
             }
+            Txt("Check again re-tests every connection. Save report writes a text file you can send when asking for help.", 13, color = C.Text2, maxLines = 2)
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                SmallButton("Run probe again", { c.vehicle.reprobe() }, Modifier.weight(1f))
-                SmallButton("Export report", {
+                SmallButton("Check again", { c.vehicle.reprobe() }, Modifier.weight(1.2f))
+                SmallButton("Save report", {
                     Toast.makeText(ctx, ReportExporter.save(ctx, c.vehicle.report()), Toast.LENGTH_LONG).show()
-                }, Modifier.weight(1f), primary = true)
-                SmallButton("Share", { ReportExporter.share(ctx, c.vehicle.report()) }, Modifier.weight(1f))
+                }, Modifier.weight(1.2f), primary = true)
+                SmallButton("Share", { ReportExporter.share(ctx, c.vehicle.report()) }, Modifier.weight(0.8f))
             }
             val diagScope = rememberCoroutineScope()
             var mediaGrantBusy by remember { mutableStateOf(false) }
@@ -542,9 +611,20 @@ private fun DiagnosticsSystemView() {
         }
         Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Txt("Signals", 24, FontWeight.Medium)
+            Txt(
+                "The live readings the app uses. The big number is what the app shows; the number in brackets is the raw value the car sends. A dash means the car didn't answer.",
+                14, color = C.Text2, maxLines = 2,
+            )
+            var signalQuery by rememberSaveable { mutableStateOf("") }
+            SearchField(signalQuery, { signalQuery = it }, "Search signals, e.g. speed, tyre, battery")
             Panel(Modifier.weight(1f).fillMaxWidth(), spacing = 0.dp) {
+                Row(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
+                    Txt("Signal", 13, color = C.Text2, modifier = Modifier.width(220.dp))
+                    Txt("Value (raw from the car)", 13, color = C.Text2, modifier = Modifier.width(260.dp))
+                    Txt("Where it comes from", 13, color = C.Text2, modifier = Modifier.weight(1f))
+                }
                 LazyColumn {
-                    items(car.readings.values.toList()) { r ->
+                    items(car.readings.values.filter { signalQuery.isBlank() || it.key.contains(signalQuery.trim(), ignoreCase = true) }) { r ->
                         Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                             Txt(r.key, 15, FontWeight.Medium, modifier = Modifier.width(220.dp))
                             Txt(
@@ -562,12 +642,31 @@ private fun DiagnosticsSystemView() {
 
 private enum class Status { OK, OFF }
 
+/** Plain names for the car's data connections (the technical name stays in brackets). */
+private fun adapterTitle(name: String): String = when (name) {
+    "hvac" -> "Climate (hvac)"
+    "body" -> "Doors, windows & lights (body)"
+    "setting" -> "Car settings (setting)"
+    "seat" -> "Seats (seat)"
+    "power" -> "Power system (power)"
+    "cabin" -> "Cabin & pedals (cabin)"
+    "assist" -> "Driver assistance (assist)"
+    "general" -> "Trip & energy (general)"
+    "sensor" -> "Sensors (sensor)"
+    "cloud" -> "Motors & connected data (cloud)"
+    "battery_service" -> "Software updates (battery_service)"
+    else -> name
+}
+
 @Composable
 private fun ProbeRow(name: String, detail: String, status: Status) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+    // Tighter rows so all eleven car adapters fit in the Car connection panel without a half-cut row at the bottom.
+    Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(end = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Txt(name, 16, FontWeight.Medium)
-            Txt(detail, 13, color = C.Text2, maxLines = 2)
+            // "com.ts.lib.caradapter." is the same on every adapter; leaving it off keeps the line short enough to sit
+            // beside the Connected chip at any text size.
+            Txt(detail.removePrefix("com.ts.lib.caradapter."), 13, color = C.Text2, maxLines = 1)
         }
         val (bg, fg, text) = when (status) {
             Status.OK -> Triple(C.SurfaceRaised, C.Ink, "Connected")
@@ -689,9 +788,16 @@ private fun AboutTab() {
                     if (asset != null) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             DButton(
-                                text = "Download update (${formatBytes(asset.sizeBytes)})",
-                                onClick = { updater.downloadUpdate(s.release) },
+                                text = "Update now (${formatBytes(asset.sizeBytes)})",
+                                onClick = { updater.downloadAndInstall(s.release) },
                                 style = BtnStyle.Primary,
+                                height = 52.dp,
+                                textSize = 16,
+                            )
+                            DButton(
+                                text = "Download only",
+                                onClick = { updater.downloadUpdate(s.release) },
+                                style = BtnStyle.Lightest,
                                 height = 52.dp,
                                 textSize = 16,
                             )

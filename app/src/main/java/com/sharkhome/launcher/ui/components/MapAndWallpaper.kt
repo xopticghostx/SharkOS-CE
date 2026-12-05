@@ -1,5 +1,7 @@
 package com.sharkhome.launcher.ui.components
 
+import androidx.compose.ui.graphics.toArgb
+
 import android.net.Uri
 import android.widget.VideoView
 import androidx.compose.foundation.Image
@@ -66,6 +68,9 @@ fun OsmMap(
     handle: MapHandle = remember { MapHandle() },
     zoom: Double = 15.0,
     style: MapStyle = MapStyle.STREET,
+    /** Optional path to draw (lat, lon), e.g. this trip so far. */
+    track: List<Pair<Double, Double>>? = null,
+    trackColor: androidx.compose.ui.graphics.Color = androidx.compose.ui.graphics.Color(0xFF1E88FF),
 ) {
     val ctx = LocalContext.current
     val dark = com.sharkhome.launcher.ui.C.P.dark
@@ -83,6 +88,14 @@ fun OsmMap(
             setMultiTouchControls(true)
             zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
             controller.setZoom(zoom)
+            // Trip line under the position marker.
+            overlays.add(org.osmdroid.views.overlay.Polyline(this).apply {
+                id = "track"
+                outlinePaint.strokeWidth = 8f
+                outlinePaint.strokeCap = android.graphics.Paint.Cap.ROUND
+                outlinePaint.strokeJoin = android.graphics.Paint.Join.ROUND
+                outlinePaint.isAntiAlias = true
+            })
             val me = MyLocationNewOverlay(GpsMyLocationProvider(ctx), this)
             me.enableMyLocation()
             me.enableFollowLocation()
@@ -105,6 +118,14 @@ fun OsmMap(
             modifier = Modifier.fillMaxSize(),
             update = {
                 if (it.tileProvider.tileSource.name() != source.name()) it.setTileSource(source)
+                (it.overlays.firstOrNull { o -> o is org.osmdroid.views.overlay.Polyline && o.id == "track" } as? org.osmdroid.views.overlay.Polyline)?.let { line ->
+                    val pts = track.orEmpty()
+                    if (line.actualPoints.size != pts.size) {
+                        line.outlinePaint.color = trackColor.toArgb()
+                        line.setPoints(pts.map { p -> org.osmdroid.util.GeoPoint(p.first, p.second) })
+                        it.invalidate()
+                    }
+                }
                 // Street map: inverted in the dark theme, as before. Topo map is never inverted (it would be unreadable).
                 it.overlayManager.tilesOverlay.setColorFilter(
                     if (dark && style == MapStyle.STREET) org.osmdroid.views.overlay.TilesOverlay.INVERT_COLORS else null,

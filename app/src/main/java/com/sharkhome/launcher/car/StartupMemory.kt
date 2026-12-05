@@ -46,8 +46,16 @@ class StartupMemory(
 
     fun isRemembered(key: String) = prefs.advancedMemory.containsKey(key)
 
+    /** Notes the car's current value of [key] as its "before SharkOS-CE" value, the first time only. */
+    private fun noteOriginal(key: String) {
+        if (key in prefs.bydOriginals) return
+        val label = vehicle.labelFor(key, vehicle.readings.value[key]?.raw) ?: return
+        prefs.bydOriginals = prefs.bydOriginals + (key to label)
+    }
+
     /** Tick/untick "Remember". Ticking stores the car's current setting. */
     fun setRemember(key: String, on: Boolean) {
+        if (on) noteOriginal(key)
         val m = prefs.advancedMemory.toMutableMap()
         if (!on) {
             m.remove(key)
@@ -66,6 +74,7 @@ class StartupMemory(
         val m = prefs.advancedMemory.toMutableMap()
         var changed = false
         for (key in TRAFFIC_SIGN_KEYS.drop(1)) if (key !in m) {
+            noteOriginal(key)
             m[key] = vehicle.labelFor(key, vehicle.readings.value[key]?.raw) ?: "off"
             changed = true
         }
@@ -73,10 +82,11 @@ class StartupMemory(
     }
 
     /** Remember [label] for [key] as the value restored at start-up. */
-    fun rememberAs(key: String, label: String) { prefs.advancedMemory = prefs.advancedMemory + (key to label) }
+    fun rememberAs(key: String, label: String) { noteOriginal(key); prefs.advancedMemory = prefs.advancedMemory + (key to label) }
 
     /** Sets a value now; if it's remembered, the new choice becomes the one restored at start-up. */
     suspend fun set(key: String, label: String): WriteResult {
+        noteOriginal(key)
         val res = setLock.withLock { vehicle.writeLabel(key, label) }
         _results.value = _results.value + (key to Result(key, res.confirmed, res.message, System.currentTimeMillis()))
         if (res.sent && isRemembered(key)) prefs.advancedMemory = prefs.advancedMemory + (key to label)
@@ -88,10 +98,14 @@ class StartupMemory(
         scope.launch(Dispatchers.IO) {
             lock.withLock {
               try {
-                // Older versions could remember the Android equaliser here. It never reached the car's speakers
-                // (see AudioRepository) and BYD keeps its own Dynaudio settings, so that entry is dropped.
-                if (SOUND_EQ in prefs.advancedMemory) prefs.advancedMemory = prefs.advancedMemory - SOUND_EQ
-                val wanted = prefs.advancedMemory
+                // Older versions could remember the Android equaliser or ESC here. Equaliser never reached the car's
+                // speakers, and ESC was moved to Quick Controls (not restored automatically at startup).
+                val cleaned = prefs.advancedMemory - SOUND_EQ - "chassis.stability"
+                if (cleaned.size != prefs.advancedMemory.size) {
+                    android.util.Log.e("SharkCar", "startup memory: removed retired entries ${(prefs.advancedMemory.keys - cleaned.keys)}")
+                    prefs.advancedMemory = cleaned
+                }
+                val wanted = cleaned
                 if (wanted.isEmpty()) return@withLock
                 _running.value = true
                 // The car service can take a while after a cold start.
@@ -113,6 +127,42 @@ class StartupMemory(
               } finally {
                 _running.value = false
               }
+            }
+        }
+    }
+
+    /**
+     * GitHub #12: Android gives an app no way to act when it's uninstalled, so this is the "before you uninstall" button.
+     * Clears every Remember tick (nothing is restored at start-up any more) and puts each setting SharkOS-CE has
+     * remembered or changed back: BYD's own start-up default for the driver aids, otherwise the value the car had
+     * before SharkOS-CE first touched it. Settings with neither are left as they are.
+     */
+    fun restoreBydDefaults(onDone: (ok: Int, failed: List<String>) -> Unit) {
+        scope.launch(Dispatchers.IO) {
+            lock.withLock {
+                _running.value = true
+                try {
+                    val originals = prefs.bydOriginals
+                    val keys = (prefs.advancedMemory.keys + originals.keys + BYD_DEFAULTS.keys).filter { k -> ALL_ITEMS.any { it.key == k } }.toSet()
+                    prefs.advancedMemory = emptyMap()
+                    vehicle.pollOnce()
+                    var ok = 0
+                    val failed = mutableListOf<String>()
+                    for (key in keys) {
+                        val want = BYD_DEFAULTS[key] ?: originals[key] ?: continue
+                        val title = ALL_ITEMS.first { it.key == key }.title
+                        // A setting this car doesn't have (never read) is skipped rather than reported as failed.
+                        if (vehicle.readings.value[key]?.raw == null && key !in originals) continue
+                        val r = restoreOne(key, want)
+                        _results.value = _results.value + (key to r)
+                        if (r.ok) ok++ else failed += title
+                    }
+                    android.util.Log.e("SharkCar", "restore BYD defaults: ok=$ok failed=$failed")
+                    prefs.bydOriginals = emptyMap()
+                    kotlinx.coroutines.withContext(Dispatchers.Main) { onDone(ok, failed) }
+                } finally {
+                    _running.value = false
+                }
             }
         }
     }
@@ -147,7 +197,6 @@ class StartupMemory(
             Item("advanced.driverMonitoring", "Driver Monitoring", listOf("off", "on")),
             Item("advanced.childPresence", "Child Presence Detection", listOf("off", "on"), "Leave this on if children ever travel in the car."),
             Item("advanced.dashMap", "Full-screen Dash Map", listOf("Simple", "Full screen")),
-            Item("chassis.stability", "Stability control (ESC)", listOf("off", "on")),
         )
 
         /** Items shown together in one Traffic Sign Recognition panel (master switch first). */
@@ -168,5 +217,14 @@ class StartupMemory(
         )
 
         val ALL_ITEMS = ITEMS + QUICK_ITEMS
+
+        /** BYD's own value after every start for the driver aids it resets (the reason Startup memory exists). */
+        val BYD_DEFAULTS = mapOf(
+            "advanced.laneAssist" to "on",
+            "advanced.trafficSign" to "on",
+            "advanced.speedLimitWarning" to "on",
+            "advanced.driverMonitoring" to "on",
+            "advanced.childPresence" to "on",
+        )
     }
 }

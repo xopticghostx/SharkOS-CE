@@ -196,7 +196,7 @@ fun GaugesScreen() {
                     Txt("Tap a gauge to choose what it shows", 16, color = C.Text2)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    SmallButton("Reset Defaults", {
+                    SmallButton("Reset defaults", {
                         c.prefs.gaugesList = DEFAULT_GAUGE_IDS
                     })
                 }

@@ -107,6 +107,42 @@ class MediaRepository(private val ctx: Context, private val scope: CoroutineScop
     val hasAccess: StateFlow<Boolean> = _hasAccess
 
     private val main = Handler(Looper.getMainLooper())
+
+    // CarPlay / Android Auto live in ThunderSoft's own apps, and every call into them is a blocking binder call. While a
+    // phone is projecting, that app is busy decoding video, so a call can take a long time. These calls must never run on
+    // the main thread, or the whole launcher (map, taps, animations) freezes and then replays what it missed.
+    /** One worker for touch events, so they stay in order and never block the UI thread. */
+    private val touchWorker = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "proj-touch").apply { isDaemon = true } }
+    /** Touch events queued but not yet delivered; when it builds up, stale MOVE events are dropped instead of replayed. */
+    private val touchBacklog = java.util.concurrent.atomic.AtomicInteger(0)
+    private val touchMethods = java.util.concurrent.ConcurrentHashMap<Class<*>, java.lang.reflect.Method>()
+    private val projPolling = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val cpParseLock = Any()
+
+    private fun sendTouchAsync(tag: String, mgr: Any, iface: Class<*>, event: MotionEvent, viewWidth: Int, viewHeight: Int, fitInside: Boolean) {
+        // Moves are only ever the latest finger position, so skipping some when the car side is slow costs nothing; down, up
+        // and cancel are always kept so a tap or swipe still starts and ends.
+        if (event.actionMasked == MotionEvent.ACTION_MOVE && touchBacklog.get() >= 3) return
+        val copy = MotionEvent.obtain(event)
+        touchBacklog.incrementAndGet()
+        touchWorker.execute {
+            var scaled: MotionEvent? = null
+            try {
+                scaled = if (viewWidth > 0 && viewHeight > 0 && (viewWidth != 1920 || viewHeight != 1080)) {
+                    scaleMotionEvent(copy, viewWidth, viewHeight, fitInside)
+                } else null
+                val m = touchMethods.getOrPut(iface) { iface.getMethod("screenTouchEvent", MotionEvent::class.java) }
+                m.invoke(mgr, scaled ?: copy)
+            } catch (t: Throwable) {
+                Log.w(TAG, "$tag failed: ${unwrapError(t)}")
+            } finally {
+                scaled?.recycle()
+                copy.recycle()
+                touchBacklog.decrementAndGet()
+            }
+        }
+    }
+
     private val msm = ctx.getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
     private val component = ComponentName(ctx, MediaListenerService::class.java)
     private var controller: MediaController? = null
@@ -170,14 +206,14 @@ class MediaRepository(private val ctx: Context, private val scope: CoroutineScop
     private val _aaVideoFocus = MutableStateFlow(0)
     val aaVideoFocus: StateFlow<Int> = _aaVideoFocus
 
-    private var aaConnected = false
+    @Volatile private var aaConnected = false
         set(v) {
             field = v
             _androidAutoConnected.value = v
         }
     private var aaUseNativeNav = true // ThunderSoft NavigationFocusManager defaults mUseNativeNavigation = true
     private var aaTbtActive = false
-    private var aaPlaying = false
+    @Volatile private var aaPlaying = false
     private var aaTitle = ""
     private var aaArtist = ""
     private var aaArt: Bitmap? = null
@@ -190,22 +226,47 @@ class MediaRepository(private val ctx: Context, private val scope: CoroutineScop
     /** True while an iPhone is projecting over CarPlay. */
     val carPlayConnected: StateFlow<Boolean> = _carPlayConnected
 
+    private val _cpServiceReady = MutableStateFlow(false)
+    /** True while ICarPlayServiceManager (projection video surface & touch) is connected. */
+    val cpServiceReady: StateFlow<Boolean> = _cpServiceReady
+
+    private val _cpProjectionError = MutableStateFlow<String?>(null)
+    val cpProjectionError: StateFlow<String?> = _cpProjectionError
+
+    private val _cpVideoFocus = MutableStateFlow(0)
+    val cpVideoFocus: StateFlow<Int> = _cpVideoFocus
+
+    private val _cpNavInfo = MutableStateFlow<AaNavInfo?>(null)
+    val cpNavInfo: StateFlow<AaNavInfo?> = _cpNavInfo
+
     private fun recomputeAaNavActive() {
         _aaNavAppActive.value = aaConnected && (!aaUseNativeNav || _aaNavStatus.value == 1 || _aaNavStatus.value == 3 || aaTbtActive)
     }
 
-    // ---- ThunderSoft Apple CarPlay (ts.car.service.carplay.ICarPlayAppManager) state ----
+    // ---- ThunderSoft Apple CarPlay (ICarPlayAppManager & ICarPlayServiceManager) state ----
     private var cpInitAttempted = false
     private var cpManager: Any? = null
     private var cpMgrIface: Class<*>? = null
     private var cpNowPlayingProxy: Any? = null
     private var cpServiceConnected = false
-    private var cpConnected = false
-    private var cpPlaying = false
-    private var cpMediaFocus = false
-    private var cpTitle = ""
-    private var cpArtist = ""
-    private var cpArt: Bitmap? = null
+    private var cpServiceInitAttempted = false
+    private var cpServiceMgr: Any? = null
+    private var cpServiceIface: Class<*>? = null
+    private var cpServiceMgrConnected = false
+        set(v) {
+            field = v
+            _cpServiceReady.value = v
+        }
+    private var cpAttachedSurface: Surface? = null
+    private var cpAttachedCluster = false
+    private var cpAttachedWidth = 0
+    private var cpAttachedHeight = 0
+    @Volatile private var cpConnected = false
+    @Volatile private var cpPlaying = false
+    @Volatile private var cpMediaFocus = false
+    @Volatile private var cpTitle = ""
+    @Volatile private var cpArtist = ""
+    @Volatile private var cpArt: Bitmap? = null
     private var cpArtKey = ""
     private var cpDurationMs = 0L
     private var cpPositionMs = 0L
@@ -255,10 +316,13 @@ class MediaRepository(private val ctx: Context, private val scope: CoroutineScop
                 while (isActive) {
                     // Nothing to draw while another app is in front: skip the binder calls until we're back.
                     if (!uiVisible) { delay(1000); continue }
-                    if (ticks % 2 == 0) {
-                        pollProjectionState()
+                    if (ticks % 2 == 0 && projPolling.compareAndSet(false, true)) {
+                        // Binder calls into the CarPlay / Android Auto apps: off the main thread, and never two at once.
+                        scope.launch(Dispatchers.IO) {
+                            try { pollProjectionState() } finally { projPolling.set(false) }
+                        }
                     }
-                    update()
+                    try { update() } catch (t: Throwable) { Log.e(TAG, "media tick failed: ${t.message}") }
                     ticks++
                     delay(1000)
                 }
@@ -285,6 +349,11 @@ class MediaRepository(private val ctx: Context, private val scope: CoroutineScop
             cpInitAttempted = true
             runCatching { initCarPlay() }
                 .onFailure { Log.w(TAG, "initCarPlay failed: ${unwrapError(it)}") }
+        }
+        if (!cpServiceInitAttempted) {
+            cpServiceInitAttempted = true
+            runCatching { initCarPlayService() }
+                .onFailure { Log.e(TAG, "initCarPlayService failed: ${unwrapError(it)}") }
         }
     }
 
@@ -329,9 +398,11 @@ class MediaRepository(private val ctx: Context, private val scope: CoroutineScop
     @Volatile private var aaGen = 0
     @Volatile private var aaSvcGen = 0
     @Volatile private var cpGen = 0
+    @Volatile private var cpSvcGen = 0
     private var aaConnProxy: Any? = null
     private var aaSvcConnProxy: Any? = null
     private var cpConnProxy: Any? = null
+    private var cpSvcConnProxy: Any? = null
 
     /** Registers [next] as the connection listener and removes the previous one (if the service allows it). */
     private fun swapConnListener(mgrClass: Class<*>, listenerClass: Class<*>, mgr: Any, previous: Any?, next: Any) {
@@ -611,9 +682,7 @@ class MediaRepository(private val ctx: Context, private val scope: CoroutineScop
                 }
                 "onServiceDisconnected" -> {
                     aaServiceMgrConnected = false
-                    attachedSurface = null
-                    attachedWidth = 0
-                    attachedHeight = 0
+                    clearAttachedSurfaceState()
                     main.postDelayed({
                         if (!aaServiceMgrConnected) {
                             runCatching { initAndroidAutoService() }
@@ -649,6 +718,7 @@ class MediaRepository(private val ctx: Context, private val scope: CoroutineScop
 
     fun clearProjectionError() {
         _aaProjectionError.value = null
+        _cpProjectionError.value = null
     }
 
     private fun formatAaDistance(distanceMeters: Int, displayDistanceE3: Int, unit: Int): String {
@@ -746,6 +816,13 @@ class MediaRepository(private val ctx: Context, private val scope: CoroutineScop
         }.onFailure { Log.w(TAG, "parseAaNavState error: ${unwrapError(it)}") }
     }
 
+    @Synchronized
+    private fun clearAttachedSurfaceState() {
+        attachedSurface = null
+        attachedWidth = 0
+        attachedHeight = 0
+    }
+
     /**
      * Attaches a [Surface] to ThunderSoft's IAndroidAutoServiceManager so Android Auto's map video
      * renders inside the launcher's Map widget. Returns true if the IPC call succeeded.
@@ -767,11 +844,11 @@ class MediaRepository(private val ctx: Context, private val scope: CoroutineScop
             return true
         }
         return runCatching {
-            if (attachedSurface != null && attachedCluster != useCluster) {
+            if (attachedSurface != null && (attachedCluster != useCluster || force)) {
                 detachProjectionSurface(useCluster = attachedCluster)
             }
             val methodName = if (useCluster) "setClusterSurface" else "setSurface"
-            Log.w(TAG, "AA $methodName(${width}x$height, requestNaviUi=$requestNaviUi, force=$force)")
+            Log.e(TAG, "AA $methodName(${width}x$height, requestNaviUi=$requestNaviUi, force=$force)")
             iface.getMethod(methodName, Surface::class.java, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
                 .invoke(mgr, surface, width, height)
             attachedSurface = surface
@@ -785,7 +862,7 @@ class MediaRepository(private val ctx: Context, private val scope: CoroutineScop
             true
         }.getOrElse {
             val err = unwrapError(it)
-            Log.w(TAG, "attachProjectionSurface(cluster=$useCluster, ${width}x$height) failed: $err")
+            Log.e(TAG, "attachProjectionSurface(cluster=$useCluster, ${width}x$height) failed: $err")
             _aaProjectionError.value = err
             false
         }
@@ -802,10 +879,10 @@ class MediaRepository(private val ctx: Context, private val scope: CoroutineScop
         if (aaServiceMgrConnected && mgr != null && iface != null) {
             runCatching {
                 val methodName = if (cluster) "setClusterSurface" else "setSurface"
-                Log.w(TAG, "AA $methodName(null, 0x0)")
+                Log.e(TAG, "AA $methodName(null, 0x0)")
                 iface.getMethod(methodName, Surface::class.java, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
                     .invoke(mgr, null, 0, 0)
-            }.onFailure { Log.w(TAG, "detachProjectionSurface(cluster=$cluster) failed: ${unwrapError(it)}") }
+            }.onFailure { Log.e(TAG, "detachProjectionSurface(cluster=$cluster) failed: ${unwrapError(it)}") }
         }
         attachedSurface = null
         attachedWidth = 0
@@ -813,46 +890,55 @@ class MediaRepository(private val ctx: Context, private val scope: CoroutineScop
     }
 
     /** Forwards touch gestures on the Map widget's AA projection surface into Android Auto. */
-    fun sendProjectionTouch(event: MotionEvent, viewWidth: Int = 0, viewHeight: Int = 0) {
+    fun sendProjectionTouch(event: MotionEvent, viewWidth: Int = 0, viewHeight: Int = 0, fitInside: Boolean = false) {
         if (!aaServiceMgrConnected) return
         val mgr = aaServiceMgr ?: return
         val iface = aaServiceIface ?: mgr.javaClass
-        val scaled = if (viewWidth > 0 && viewHeight > 0 && (viewWidth != 1920 || viewHeight != 1080)) {
-            scaleMotionEvent(event, viewWidth, viewHeight)
-        } else {
-            null
-        }
-        try {
-            iface.getMethod("screenTouchEvent", MotionEvent::class.java).invoke(mgr, scaled ?: event)
-        } catch (t: Throwable) {
-            Log.w(TAG, "sendProjectionTouch failed: ${unwrapError(t)}")
-        } finally {
-            scaled?.recycle()
-        }
+        sendTouchAsync("sendProjectionTouch", mgr, iface, event, viewWidth, viewHeight, fitInside)
     }
 
-    private fun scaleMotionEvent(src: MotionEvent, viewWidth: Int, viewHeight: Int): MotionEvent {
-        // MediaCodec configures SurfaceView with SCALE_TO_FIT_WITH_CROPPING of the 1920x1080 AA stream.
+    private fun scaleMotionEvent(src: MotionEvent, viewWidth: Int, viewHeight: Int, fitInside: Boolean): MotionEvent {
         val videoW = 1920f
         val videoH = 1080f
-        val viewAspect = viewWidth.toFloat() / viewHeight.toFloat()
+        val vw = viewWidth.toFloat()
+        val vh = viewHeight.toFloat()
+        val viewAspect = vw / vh
         val videoAspect = videoW / videoH
-        val (offsetX, visibleW, offsetY, visibleH) = if (viewAspect > videoAspect) {
-            val h = videoW / viewAspect
-            floatArrayOf(0f, videoW, (videoH - h) * 0.5f, h)
-        } else {
-            val w = videoH * viewAspect
-            floatArrayOf((videoW - w) * 0.5f, w, 0f, videoH)
-        }
         val count = src.pointerCount
         val props = Array(count) { i ->
             MotionEvent.PointerProperties().also { src.getPointerProperties(i, it) }
         }
-        val coords = Array(count) { i ->
-            MotionEvent.PointerCoords().also { c ->
-                src.getPointerCoords(i, c)
-                c.x = offsetX + (c.x / viewWidth.toFloat()) * visibleW
-                c.y = offsetY + (c.y / viewHeight.toFloat()) * visibleH
+        val coords = if (fitInside) {
+            // Fit (letterbox/pillarbox): map only the displayed video rectangle inside the view to 1920x1080.
+            val (dispX, dispW, dispY, dispH) = if (viewAspect < videoAspect) {
+                val h = vw / videoAspect
+                floatArrayOf(0f, vw, (vh - h) * 0.5f, h)
+            } else {
+                val w = vh * videoAspect
+                floatArrayOf((vw - w) * 0.5f, w, 0f, vh)
+            }
+            Array(count) { i ->
+                MotionEvent.PointerCoords().also { c ->
+                    src.getPointerCoords(i, c)
+                    c.x = (((c.x - dispX) / dispW).coerceIn(0f, 1f)) * videoW
+                    c.y = (((c.y - dispY) / dispH).coerceIn(0f, 1f)) * videoH
+                }
+            }
+        } else {
+            // Fill (center-crop): map the visible cropped region of the 1920x1080 AA stream.
+            val (offsetX, visibleW, offsetY, visibleH) = if (viewAspect > videoAspect) {
+                val h = videoW / viewAspect
+                floatArrayOf(0f, videoW, (videoH - h) * 0.5f, h)
+            } else {
+                val w = videoH * viewAspect
+                floatArrayOf((videoW - w) * 0.5f, w, 0f, videoH)
+            }
+            Array(count) { i ->
+                MotionEvent.PointerCoords().also { c ->
+                    src.getPointerCoords(i, c)
+                    c.x = offsetX + (c.x / vw) * visibleW
+                    c.y = offsetY + (c.y / vh) * visibleH
+                }
             }
         }
         return MotionEvent.obtain(
@@ -986,6 +1072,7 @@ class MediaRepository(private val ctx: Context, private val scope: CoroutineScop
         val cpMgrClass = cl.loadClass("ts.car.service.carplay.ICarPlayAppManager")
         val stateListenerClass = cl.loadClass("ts.car.service.carplay.ICarPlayStateListener")
         val nowPlayingListenerClass = cl.loadClass("ts.car.service.carplay.INowPlayingListener")
+        val routeGuidanceListenerClass = runCatching { cl.loadClass("ts.car.service.carplay.IRouteGuidanceListener") }.getOrNull()
 
         val mgr = providerClass.getMethod("get", Class::class.java, Context::class.java)
             .invoke(null, cpMgrClass, ctx.applicationContext) ?: return
@@ -996,10 +1083,9 @@ class MediaRepository(private val ctx: Context, private val scope: CoroutineScop
         val npProxy = safeProxy(cl, nowPlayingListenerClass, { gen == cpGen }) { methodName, args ->
             if (methodName == "onNowPlayingInfoChanged" || methodName == "onArtworkUpdate") {
                 val info = args?.getOrNull(0)
-                main.post {
-                    parseCpNowPlaying(info)
-                    update()
-                }
+                // This callback already arrives on a binder thread: do the reflection and artwork decode here, not on main.
+                synchronized(cpParseLock) { parseCpNowPlaying(info) }
+                main.post { update() }
             }
         }
         cpNowPlayingProxy = npProxy
@@ -1019,14 +1105,13 @@ class MediaRepository(private val ctx: Context, private val scope: CoroutineScop
             when (methodName) {
                 "onSessionStateChanged", "onSessionConnectStateChanged", "onCarPlaySessionConnectStateChanged" -> {
                     val status = (args?.getOrNull(0) as? Number)?.toInt()
-                    main.post {
-                        val was = cpConnected
-                        if (methodName == "onSessionStateChanged") cpConnected = (status == 1 || status == 2)
-                        syncCarPlayState()
-                        Log.w(TAG, "CarPlay $methodName(${args?.joinToString()}) -> cpConnected=$cpConnected")
-                        if (cpConnected && !was) registerNowPlaying()
-                        update()
-                    }
+                    // Already on a binder thread: the follow-up binder calls happen here, only the UI update goes to main.
+                    val was = cpConnected
+                    if (methodName == "onSessionStateChanged") cpConnected = (status == 1 || status == 2)
+                    syncCarPlayState()
+                    Log.w(TAG, "CarPlay $methodName(${args?.joinToString()}) -> cpConnected=$cpConnected")
+                    if (cpConnected && !was) registerNowPlaying()
+                    main.post { update() }
                 }
                 "onCarPlayMediaFocusStateChanged" -> {
                     val focus = args?.getOrNull(0) as? Boolean ?: false
@@ -1039,12 +1124,27 @@ class MediaRepository(private val ctx: Context, private val scope: CoroutineScop
             }
         }
 
+        val routeProxy = routeGuidanceListenerClass?.let { cls ->
+            safeProxy(cl, cls, { gen == cpGen }) { methodName, args ->
+                if (methodName == "onRouteGuidanceInfoChanged") {
+                    val info = args?.getOrNull(0)
+                    main.post { parseCpRouteGuidance(info) }
+                }
+            }
+        }
+
         fun registerCpCallbacks() {
             val activeMgr = cpManager ?: return
             runCatching {
                 cpMgrClass.getMethod("registerCarPlayStateListener", stateListenerClass)
                     .invoke(activeMgr, stateProxy)
             }.onFailure { Log.w(TAG, "registerCarPlayStateListener failed: ${unwrapError(it)}") }
+            if (routeGuidanceListenerClass != null && routeProxy != null) {
+                runCatching {
+                    cpMgrClass.getMethod("registerRouteGuidanceListener", routeGuidanceListenerClass)
+                        .invoke(activeMgr, routeProxy)
+                }.onFailure { Log.w(TAG, "registerRouteGuidanceListener failed: ${unwrapError(it)}") }
+            }
             // Always listen for now-playing: the session usually starts long after this service connects.
             registerNowPlaying()
             syncCarPlayState()
@@ -1059,10 +1159,8 @@ class MediaRepository(private val ctx: Context, private val scope: CoroutineScop
                         cpManager = connectedService
                     }
                     cpServiceConnected = true
-                    main.post {
-                        registerCpCallbacks()
-                        update()
-                    }
+                    registerCpCallbacks()
+                    main.post { update() }
                 }
                 "onServiceDisconnected" -> {
                     cpServiceConnected = false
@@ -1082,6 +1180,179 @@ class MediaRepository(private val ctx: Context, private val scope: CoroutineScop
 
         swapConnListener(cpMgrClass, connListenerClass, mgr, cpConnProxy, connProxy)
         cpConnProxy = connProxy
+    }
+
+    /**
+     * Connects to ThunderSoft's ICarPlayServiceManager (verified from ts-platform-library.jar & ts-carplay-app.apk):
+     * setSurface(Surface, int screenType) [0 = main, 1 = cluster], screenTouchEvent(MotionEvent),
+     * and ICarPlayServiceListener.onRequestVideoFocusChanged(int).
+     */
+    private fun initCarPlayService() {
+        val cl = getTsClassLoader("com.ts.carplay") ?: return
+        val providerClass = cl.loadClass("com.ts.car.core.ServiceProvider")
+        val connListenerClass = cl.loadClass("ts.car.service.IServiceConnectionListener")
+        val svcMgrClass = cl.loadClass("ts.car.service.carplay.ICarPlayServiceManager")
+        val svcListenerClass = runCatching { cl.loadClass("ts.car.service.carplay.ICarPlayServiceListener") }.getOrNull()
+
+        val mgr = providerClass.getMethod("get", Class::class.java, Context::class.java)
+            .invoke(null, svcMgrClass, ctx.applicationContext) ?: return
+        cpServiceMgr = mgr
+        cpServiceIface = svcMgrClass
+        val gen = ++cpSvcGen
+
+        val svcListenerProxy = svcListenerClass?.let { cls ->
+            safeProxy(cl, cls, { gen == cpSvcGen }) { methodName, args ->
+                if (methodName == "onRequestVideoFocusChanged") {
+                    val focus = (args?.getOrNull(0) as? Number)?.toInt() ?: 0
+                    main.post { _cpVideoFocus.value = focus }
+                }
+            }
+        }
+
+        val connProxy = safeProxy(cl, connListenerClass, { gen == cpSvcGen }) { methodName, args ->
+            when (methodName) {
+                "onServiceConnected" -> {
+                    val connectedService = args?.getOrNull(0)
+                    if (connectedService != null && svcMgrClass.isInstance(connectedService)) {
+                        cpServiceMgr = connectedService
+                    }
+                    cpServiceMgrConnected = true
+                    _cpProjectionError.value = null
+                    Log.e(TAG, "ICarPlayServiceManager connected")
+                    val activeMgr = cpServiceMgr
+                    if (activeMgr != null && svcListenerClass != null && svcListenerProxy != null) {
+                        runCatching {
+                            svcMgrClass.getMethod("registerCarPlayServiceListener", svcListenerClass)
+                                .invoke(activeMgr, svcListenerProxy)
+                        }.onFailure { Log.e(TAG, "registerCarPlayServiceListener failed: ${unwrapError(it)}") }
+                    }
+                }
+                "onServiceDisconnected" -> {
+                    cpServiceMgrConnected = false
+                    clearCpAttachedSurfaceState()
+                    main.postDelayed({
+                        if (!cpServiceMgrConnected) {
+                            runCatching { initCarPlayService() }
+                        }
+                    }, 2000L)
+                }
+            }
+        }
+
+        swapConnListener(svcMgrClass, connListenerClass, mgr, cpSvcConnProxy, connProxy)
+        cpSvcConnProxy = connProxy
+    }
+
+    @Synchronized
+    private fun clearCpAttachedSurfaceState() {
+        cpAttachedSurface = null
+        cpAttachedWidth = 0
+        cpAttachedHeight = 0
+    }
+
+    /**
+     * Attaches a [Surface] to ThunderSoft's ICarPlayServiceManager so Apple CarPlay video renders
+     * inside the Map widget. screenType: 0 = main CarPlay display, 1 = cluster map display
+     * (verified from ts-carplay-app.apk LinkStatusModel.show & NavigationProxy.setSurface).
+     */
+    @Synchronized
+    fun attachCarPlaySurface(
+        surface: Surface,
+        width: Int,
+        height: Int,
+        useCluster: Boolean = false,
+        force: Boolean = false,
+    ): Boolean {
+        if (!cpServiceMgrConnected) return false
+        val mgr = cpServiceMgr ?: return false
+        val iface = cpServiceIface ?: mgr.javaClass
+        if (!surface.isValid || width <= 0 || height <= 0) return false
+        if (!force && cpAttachedSurface === surface && cpAttachedCluster == useCluster && cpAttachedWidth == width && cpAttachedHeight == height) {
+            return true
+        }
+        return runCatching {
+            if (cpAttachedSurface != null && (cpAttachedCluster != useCluster || force)) {
+                detachCarPlaySurface(useCluster = cpAttachedCluster)
+            }
+            val screenType = if (useCluster) 1 else 0
+            Log.e(TAG, "CP setSurface(screenType=$screenType, ${width}x$height, force=$force)")
+            val twoArg = runCatching {
+                iface.getMethod("setSurface", Surface::class.java, Int::class.javaPrimitiveType)
+            }.getOrNull()
+            if (twoArg != null) {
+                twoArg.invoke(mgr, surface, screenType)
+            } else {
+                iface.getMethod("setSurface", Surface::class.java).invoke(mgr, surface)
+            }
+            cpAttachedSurface = surface
+            cpAttachedCluster = useCluster
+            cpAttachedWidth = width
+            cpAttachedHeight = height
+            _cpProjectionError.value = null
+            true
+        }.getOrElse {
+            val err = unwrapError(it)
+            Log.e(TAG, "attachCarPlaySurface(cluster=$useCluster, ${width}x$height) failed: $err")
+            _cpProjectionError.value = err
+            false
+        }
+    }
+
+    /** Releases the Map widget's CarPlay [Surface] so full-screen CarPlayDisplayActivity can reclaim it cleanly. */
+    @Synchronized
+    fun detachCarPlaySurface(surface: Surface? = null, useCluster: Boolean? = null) {
+        val current = cpAttachedSurface ?: return
+        if (surface != null && current !== surface) return
+        val mgr = cpServiceMgr
+        val iface = cpServiceIface ?: mgr?.javaClass
+        val cluster = useCluster ?: cpAttachedCluster
+        if (cpServiceMgrConnected && mgr != null && iface != null) {
+            runCatching {
+                val screenType = if (cluster) 1 else 0
+                Log.e(TAG, "CP setSurface(null, screenType=$screenType)")
+                val twoArg = runCatching {
+                    iface.getMethod("setSurface", Surface::class.java, Int::class.javaPrimitiveType)
+                }.getOrNull()
+                if (twoArg != null) {
+                    twoArg.invoke(mgr, null, screenType)
+                } else {
+                    iface.getMethod("setSurface", Surface::class.java).invoke(mgr, null)
+                }
+            }.onFailure { Log.e(TAG, "detachCarPlaySurface(cluster=$cluster) failed: ${unwrapError(it)}") }
+        }
+        cpAttachedSurface = null
+        cpAttachedWidth = 0
+        cpAttachedHeight = 0
+    }
+
+    /** Forwards touch gestures on the Map widget's CarPlay projection surface into CarPlay. */
+    fun sendCarPlayTouch(event: MotionEvent, viewWidth: Int = 0, viewHeight: Int = 0, fitInside: Boolean = false) {
+        if (!cpServiceMgrConnected) return
+        val mgr = cpServiceMgr ?: return
+        val iface = cpServiceIface ?: mgr.javaClass
+        sendTouchAsync("sendCarPlayTouch", mgr, iface, event, viewWidth, viewHeight, fitInside)
+    }
+
+    private fun parseCpRouteGuidance(info: Any?) {
+        if (info == null) return
+        runCatching {
+            val cls = info.javaClass
+            val state = (runCatching { cls.getMethod("getRouteGuidanceState").invoke(info) as? Number }.getOrNull())?.toInt() ?: 0
+            if (!cpConnected || state <= 0) {
+                _cpNavInfo.value = null
+                return@runCatching
+            }
+            val road = (runCatching { cls.getMethod("getAfterManeuverRoadName").invoke(info) as? String }.getOrNull())?.trim().orEmpty()
+            val dist = (runCatching { cls.getMethod("getDistanceToNextManeuverDisplayStr").invoke(info) as? String }.getOrNull())?.trim().orEmpty()
+            val rem = (runCatching { cls.getMethod("getDistanceRemainingDisplayStr").invoke(info) as? String }.getOrNull())?.trim().orEmpty()
+            val cur = _cpNavInfo.value ?: AaNavInfo(status = 1)
+            _cpNavInfo.value = cur.copy(
+                status = 1,
+                nextRoad = road.ifEmpty { cur.nextRoad },
+                distanceText = dist.ifEmpty { cur.distanceText },
+                etaText = rem.ifEmpty { cur.etaText },
+            )
+        }.onFailure { Log.w(TAG, "parseCpRouteGuidance error: ${unwrapError(it)}") }
     }
 
     private fun syncCarPlayState() {
@@ -1108,6 +1379,9 @@ class MediaRepository(private val ctx: Context, private val scope: CoroutineScop
         cpDurationMs = 0L
         cpPositionMs = 0L
         cpPositionRealtime = 0L
+        _cpNavInfo.value = null
+        _cpVideoFocus.value = 0
+        _cpProjectionError.value = null
     }
 
     private fun parseCpNowPlaying(info: Any?) {

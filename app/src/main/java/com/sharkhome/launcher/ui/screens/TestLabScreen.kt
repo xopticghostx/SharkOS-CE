@@ -31,7 +31,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.sharkhome.launcher.car.ClusterWidget
 import com.sharkhome.launcher.car.TestLabBridge
 import com.sharkhome.launcher.container
 import com.sharkhome.launcher.ui.C
@@ -52,14 +51,13 @@ import kotlinx.coroutines.launch
  * for trying things on the car; each action writes its result to the log at the bottom.
  */
 @Composable
-fun TestLabScreen() {
+fun TestLabScreen(onOpenCluster: () -> Unit = {}) {
     val ctx = LocalContext.current
     val c = ctx.container
     val car = rememberCar()
     val scope = rememberCoroutineScope()
     val presenting by TestLabBridge.presenting.collectAsState()
     val avmBound by TestLabBridge.avmBound.collectAsState()
-    val selected by TestLabBridge.selected.collectAsState()
 
     var displays by remember { mutableStateOf(TestLabBridge.listDisplays(ctx)) }
     var dashMode by remember { mutableStateOf(TestLabBridge.getDashMapMode(c.bydAuto)) }
@@ -115,38 +113,23 @@ fun TestLabScreen() {
             // ------------------------------------------------ left: cluster screen
             Column(Modifier.weight(1.15f), verticalArrangement = Arrangement.spacedBy(20.dp)) {
                 DCard {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Eyebrow("Cluster screen")
                             T(
                                 if (cluster != null) "${cluster.name}  ·  ${cluster.width} × ${cluster.height}" else "No second screen found",
                                 20, FontWeight.Medium, if (cluster != null) C.Ink else C.Alert,
                             )
+                            T("Moved to Drive › Cluster, with safe-area calibration and aspect-ratio readout.", 15, color = C.InkSecondary, maxLines = 2)
                         }
                         T(if (presenting) "Showing" else "Off", 18, FontWeight.Medium, if (presenting) C.Ok else C.InkMuted)
                     }
-                    T("Widgets: up to ${TestLabBridge.MAX_WIDGETS}, shown in this order. Tap to show or hide.", 17, color = C.InkSecondary)
-                    ClusterWidget.entries.chunked(4).forEach { rowWidgets ->
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            rowWidgets.forEach { w ->
-                                DButton(
-                                    w.label,
-                                    { if (!TestLabBridge.setWidgets(ctx, if (w in selected) selected - w else selected + w)) log("Up to ${TestLabBridge.MAX_WIDGETS} widgets fit on the cluster screen. Hide one first.") },
-                                    Modifier.weight(1f), selected = w in selected, height = 56.dp, textSize = 16,
-                                )
-                            }
-                            repeat(4 - rowWidgets.size) { Box(Modifier.weight(1f)) }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        DButton("Open Drive › Cluster", onOpenCluster, Modifier.weight(1f), style = BtnStyle.Primary)
+                        if (presenting) {
+                            DButton("Stop cluster", { log(TestLabBridge.stopPresentation()) }, Modifier.weight(1f))
                         }
                     }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        DButton(
-                            if (presenting) "Restart on cluster" else "Show on cluster",
-                            { log(TestLabBridge.startPresentation(ctx, cluster?.id ?: 1)) },
-                            Modifier.weight(1f), style = BtnStyle.Primary,
-                        )
-                        DButton("Stop", { log(TestLabBridge.stopPresentation()) }, Modifier.weight(1f))
-                    }
-                    T("The cluster screen keeps updating with live car data while it's showing, whatever screen is open here.", 15, color = C.InkMuted, maxLines = 2)
                     TestMarkFooter("cluster_screen", "Cluster screen", marks["cluster_screen"], ::setMark)
                 }
 
@@ -203,9 +186,10 @@ fun TestLabScreen() {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(20.dp)) {
                 DCard {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Eyebrow("360° camera service")
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Eyebrow("360° camera service (developer AIDL test)")
                             T(if (avmBound) "Connected" else "Not connected", 20, FontWeight.Medium, if (avmBound) C.Ok else C.InkMuted)
+                            T("Low-level hook into BYD's AVM service. For everyday use, tap 360° Camera in Drive.", 14, color = C.InkMuted, maxLines = 2)
                         }
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {

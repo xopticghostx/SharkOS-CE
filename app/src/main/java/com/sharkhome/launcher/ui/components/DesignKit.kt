@@ -62,6 +62,19 @@ class Ic(val paths: List<String>, val stroked: Boolean = true, val viewBox: Floa
         val HighBeam = Ic(listOf("M13 6c4 0 7 2.7 7 6s-3 6-7 6c-1 0-1.5-.5-1.5-1.5v-9C11.5 6.5 12 6 13 6z", "M3 9h6M3 12h6M3 15h6", "M16 10h2"))
         val Search = Ic(listOf(circle(11f, 11f, 7f), "m20 20-4-4"))
         val Home = Ic(listOf("M12 3 2 11h3v10h5v-6h4v6h5V11h3z"), stroked = false)
+        /** Minimalist stroked house enclosing a smart-home hub node & branches (distinct from solid Ic.Home). */
+        val HomeAssistant = Ic(
+            listOf(
+                "M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z",
+                "M12 21v-7.5",
+                "M12 15.5 8.5 12.5",
+                "M12 15.5 15.5 12.5",
+                circle(12f, 9.5f, 1.3f),
+                circle(8f, 12f, 1f),
+                circle(16f, 12f, 1f),
+            ),
+            stroked = true,
+        )
         val Work = Ic(listOf("M9 4h6a1 1 0 0 1 1 1v2h4a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1h4V5a1 1 0 0 1 1-1zm1 3h4V6h-4z"), stroked = false)
         val ChevronLeft = Ic(listOf("m15 18-6-6 6-6"))
         val ChevronRight = Ic(listOf("m9 18 6-6-6-6"))
@@ -126,6 +139,8 @@ class Ic(val paths: List<String>, val stroked: Boolean = true, val viewBox: Floa
         val Shield = Ic(listOf("M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z", "m9 12 2 2 4-4"))
 
         // BYD OEM / Tesla minimalistic quick-setting icons (1.75px stroke)
+        /** A-frame tent with its door open (Camp). */
+        val Tent = Ic(listOf("M12 4 2.5 20h19L12 4z", "M12 4v16", "M12 20l-3.5-6M12 20l3.5-6", "M1.5 20h21"))
         /** Ute rear cargo bed with light beams shining into tray. */
         val CargoLight = Ic(listOf("M2 16h8v-5H5L3 16zM10 13h11v3H2v3h20v-3", "M14 5v4M17.5 6l-1.5 3.5M21 7.5l-2 3"))
         /** Windshield trapezoid projection frame with HUD reticle. */
@@ -269,6 +284,7 @@ fun DButton(
     minWidth: Dp = 0.dp,
     selected: Boolean = false,
     textSize: Int = 18,
+    hPad: Dp = 20.dp,
 ) {
     val accent = LocalAccent.current
     val (bg, fg) = when (style) {
@@ -281,7 +297,7 @@ fun DButton(
     var m = modifier.height(height).clip(Radius4).background(bg)
     if (style == BtnStyle.Lightest && !selected && !C.P.dark) m = m.border(1.dp, C.Line, Radius4)
     Box(
-        m.widthIn(min = minWidth).clickable(onClick = onClick).padding(horizontal = 20.dp),
+        m.widthIn(min = minWidth).clickable(onClick = onClick).padding(horizontal = hPad),
         contentAlignment = Alignment.Center,
     ) {
         T(text, textSize, if (selected || style == BtnStyle.Primary) FontWeight.Medium else FontWeight.Normal, fg, align = TextAlign.Center)
@@ -306,6 +322,8 @@ fun LineSegmented(
     modifier: Modifier = Modifier,
     height: Dp = 56.dp,
     textSize: Int = 17,
+    /** Optional width share per option (default equal), so a long label can get more room. */
+    weights: List<Float>? = null,
 ) {
     Row(modifier.height(height).clip(Radius4).background(if (C.P.dark) C.P.btnLightest else C.SurfacePanel).border(1.dp, C.Line, Radius4)) {
         options.forEachIndexed { i, o ->
@@ -313,9 +331,32 @@ fun LineSegmented(
             val sel = i == selected
             // Selected = accent fill, white label (a pale grey selection was hard to see in the dark theme).
             Box(
-                Modifier.weight(1f).fillMaxHeight().background(if (sel) LocalAccent.current else Color.Transparent).clickable { onSelect(i) },
+                Modifier.weight(weights?.getOrNull(i) ?: 1f).fillMaxHeight().background(if (sel) LocalAccent.current else Color.Transparent).clickable { onSelect(i) },
                 contentAlignment = Alignment.Center,
             ) { T(o, textSize, if (sel) FontWeight.Medium else FontWeight.Normal, if (sel) Color.White else C.InkSecondary) }
+        }
+    }
+}
+
+/**
+ * Joined on/off options in the [LineSegmented] style (same frame, hairlines and accent fill), but each option switches
+ * on and off by itself.
+ */
+@Composable
+fun LineToggles(
+    options: List<Pair<String, Boolean>>,
+    onToggle: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    height: Dp = 44.dp,
+    textSize: Int = 15,
+) {
+    Row(modifier.height(height).clip(Radius4).background(if (C.P.dark) C.P.btnLightest else C.SurfacePanel).border(1.dp, C.Line, Radius4)) {
+        options.forEachIndexed { i, (label, on) ->
+            if (i > 0) VHairline()
+            Box(
+                Modifier.weight(1f).fillMaxHeight().background(if (on) LocalAccent.current else Color.Transparent).clickable { onToggle(i) },
+                contentAlignment = Alignment.Center,
+            ) { T(label, textSize, if (on) FontWeight.Medium else FontWeight.Normal, if (on) Color.White else C.InkSecondary, maxLines = 1) }
         }
     }
 }

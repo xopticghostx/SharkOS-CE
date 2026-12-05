@@ -40,6 +40,17 @@ data class Motion(
  * GPS (speed, heading, altitude) plus the head unit's accelerometer for the inclinometer.
  * The screen is mounted at an angle, so pitch/roll are zeroed with [calibrate] on level ground.
  */
+/** This trip so far (since the app started or the last reset): where the car went, how far, climb and descent. */
+data class TripTrack(
+    val points: List<Pair<Double, Double>> = emptyList(),   // lat, lon, about 10 m apart
+    val distanceM: Double = 0.0,
+    val climbM: Double = 0.0,
+    val descentM: Double = 0.0,
+)
+
+/** Largest pitch and roll seen this trip (degrees; pitch up / down and roll to the left / right side). */
+data class TiltPeaks(val up: Float = 0f, val down: Float = 0f, val left: Float = 0f, val right: Float = 0f)
+
 class MotionRepository(private val ctx: Context, private val prefs: Prefs) : SensorEventListener, LocationListener {
 
     private val _motion = MutableStateFlow(Motion())
@@ -108,6 +119,50 @@ class MotionRepository(private val ctx: Context, private val prefs: Prefs) : Sen
     }
 
     /** Treat the current attitude as level. */
+    private val _track = MutableStateFlow(TripTrack())
+    val track: StateFlow<TripTrack> = _track
+    private val _peaks = MutableStateFlow(TiltPeaks())
+    val peaks: StateFlow<TiltPeaks> = _peaks
+    private var trackLast: Location? = null
+    private var altRef: Double? = null
+
+    /** Starts a new trip: clears the path, distance, climb / descent and the tilt peaks. */
+    fun resetTrip() {
+        _track.value = TripTrack()
+        _peaks.value = TiltPeaks()
+        trackLast = null
+        altRef = null
+    }
+
+    /** Adds a GPS fix to the trip: a point every 10 m, climb / descent in 5 m steps (so GPS noise isn't counted). */
+    private fun addToTrack(loc: Location) {
+        if (loc.hasAccuracy() && loc.accuracy > 30f) return
+        val moving = loc.hasSpeed() && loc.speed * 3.6f >= 3f
+        val last = trackLast
+        val t = _track.value
+        if (last != null && (!moving || last.distanceTo(loc) < 10f)) return
+        var climb = t.climbM
+        var descent = t.descentM
+        if (loc.hasAltitude()) {
+            val ref = altRef
+            if (ref == null) altRef = loc.altitude
+            else if (loc.altitude - ref >= 5.0) { climb += loc.altitude - ref; altRef = loc.altitude }
+            else if (ref - loc.altitude >= 5.0) { descent += ref - loc.altitude; altRef = loc.altitude }
+        }
+        var pts = t.points + (loc.latitude to loc.longitude)
+        // Long trips: keep every other point once there are more than 4000, so the line stays light to draw.
+        if (pts.size > 4000) pts = pts.filterIndexed { i, _ -> i % 2 == 0 || i == pts.lastIndex }
+        _track.value = TripTrack(pts, t.distanceM + (last?.distanceTo(loc)?.toDouble() ?: 0.0), climb, descent)
+        trackLast = Location(loc)
+    }
+
+    private fun notePeaks(pitch: Float, roll: Float) {
+        val p = _peaks.value
+        if (pitch > p.up || -pitch > p.down || -roll > p.left || roll > p.right) {
+            _peaks.value = TiltPeaks(maxOf(p.up, pitch), maxOf(p.down, -pitch), maxOf(p.left, -roll), maxOf(p.right, roll))
+        }
+    }
+
     fun calibrate() {
         prefs.pitchOffset = rawPitch
         prefs.rollOffset = rawRoll
@@ -136,10 +191,10 @@ class MotionRepository(private val ctx: Context, private val prefs: Prefs) : Sen
                     val across = gx * fy - gy * fx
                     rawPitch = Math.toDegrees(atan2(along.toDouble(), gz.toDouble())).toFloat()
                     rawRoll = Math.toDegrees(atan2(-across.toDouble(), gz.toDouble())).toFloat()
-                    _motion.value = _motion.value.copy(
-                        tiltDeg = tilt, tiltLearned = true,
-                        pitch = wrap180(rawPitch - prefs.pitchOffset), roll = wrap180(rawRoll - prefs.rollOffset),
-                    )
+                    val p = wrap180(rawPitch - prefs.pitchOffset)
+                    val r = wrap180(rawRoll - prefs.rollOffset)
+                    _motion.value = _motion.value.copy(tiltDeg = tilt, tiltLearned = true, pitch = p, roll = r)
+                    notePeaks(p, r)
                 } else {
                     _motion.value = _motion.value.copy(tiltDeg = tilt, tiltLearned = false, pitch = null, roll = null)
                 }
@@ -163,6 +218,7 @@ class MotionRepository(private val ctx: Context, private val prefs: Prefs) : Sen
 
     override fun onLocationChanged(location: Location) {
         _fix.value = Location(location)
+        addToTrack(location)
         learnForward(if (location.hasSpeed()) location.speed else null)
         val speed = if (location.hasSpeed()) location.speed * 3.6f else null
         val bearing = if (location.hasBearing()) location.bearing else null

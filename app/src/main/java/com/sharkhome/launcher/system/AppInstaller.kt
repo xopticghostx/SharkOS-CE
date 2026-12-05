@@ -56,7 +56,7 @@ data class InstallOutcome(val ok: Boolean, val pkg: String?, val version: String
 data class DeviceInfo(val android: String, val api: Int, val abi: String, val dpi: Int) {
     val advice: String
         get() = "Choose the " + (if (abi.contains("arm64")) "arm64-v8a or universal" else "$abi or universal") +
-            " build, with a minimum Android of $android or lower, and density nodpi or about ${dpi} dpi. " +
+            " build whose minimum Android version is $android or lower, with density nodpi or about ${dpi} dpi. " +
             "Avoid x86 builds and .apkm / .xapk bundles."
 }
 

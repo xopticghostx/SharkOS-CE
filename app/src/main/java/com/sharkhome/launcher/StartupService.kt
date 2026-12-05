@@ -41,6 +41,7 @@ class StartupService : Service() {
                     if (slept && container.prefs.openOnStart) openShark()
                 }
                 Intent.ACTION_USER_PRESENT -> Unit
+                // power_mode=false (car off) is handled by DashCamEngine's own receiver.
                 ACTION_BYD_POWER -> if (intent.getBooleanExtra("power_mode", false)) {
                     restore("wake")
                     if (container.prefs.openOnStart) openShark()

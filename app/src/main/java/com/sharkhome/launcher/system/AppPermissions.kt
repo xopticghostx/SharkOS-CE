@@ -55,7 +55,13 @@ class AppPermissions(private val ctx: Context, private val adb: LocalAdb) {
         return names.indices.mapNotNull { i ->
             val p = runCatching { pm.getPermissionInfo(names[i], 0) }.getOrNull() ?: return@mapNotNull null
             if (p.protection != PermissionInfo.PROTECTION_DANGEROUS) return@mapNotNull null
-            val label = p.loadLabel(pm).toString().replaceFirstChar { it.uppercase() }
+            // BYD's permissions have no label, so loadLabel gives back the raw name: make one from the constant instead.
+            val raw = p.loadLabel(pm).toString()
+            val label = if (raw == names[i] || raw.contains("permission.")) {
+                val k = names[i].substringAfterLast('.')
+                (if (k.startsWith("BYDAUTO_")) "BYD " else "") +
+                    k.removePrefix("BYDAUTO_").replace('_', ' ').lowercase().let { if (k.startsWith("BYDAUTO_")) it else it.replaceFirstChar { c -> c.uppercase() } }
+            } else raw.replaceFirstChar { it.uppercase() }
             RuntimePerm(names[i], label, flags[i] and PackageInfo.REQUESTED_PERMISSION_GRANTED != 0)
         }.distinctBy { it.name }.sortedBy { it.label }
     }

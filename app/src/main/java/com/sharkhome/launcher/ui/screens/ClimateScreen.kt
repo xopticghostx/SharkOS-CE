@@ -2,6 +2,7 @@ package com.sharkhome.launcher.ui.screens
 
 import android.widget.Toast
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -56,6 +57,7 @@ import com.sharkhome.launcher.ui.components.Car
 import com.sharkhome.launcher.ui.components.ChevronButton
 import com.sharkhome.launcher.ui.components.DButton
 import com.sharkhome.launcher.ui.components.DCard
+import com.sharkhome.launcher.ui.components.DsIcon
 import com.sharkhome.launcher.ui.components.FanBar
 import com.sharkhome.launcher.ui.components.Ic
 import com.sharkhome.launcher.ui.components.LineSegmented
@@ -114,6 +116,8 @@ fun ClimateScreen(onNavigate: (Screen) -> Unit) {
                 onAdd = { editTarget = PresetEditTarget.New(car.capture(ClimatePreset.nextName(c.prefs.presets))) },
                 onEdit = { index, preset -> editTarget = PresetEditTarget.Existing(index, preset) },
             )
+
+            FavouriteAppsBar(onNavigate = onNavigate)
         }
 
         when (val target = editTarget) {
@@ -219,11 +223,11 @@ private fun PresetCard(car: Car, onAdd: () -> Unit, onEdit: (Int, ClimatePreset)
         if (p.name.contains("Pet", ignoreCase = true)) null else idx to p
     }
     val totalCount = builtIns.size + customs.size
-    DCard(Modifier.fillMaxWidth(), padding = 16.dp) {
+    DCard(Modifier.fillMaxWidth(), padding = 14.dp) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Column(Modifier.width(172.dp)) {
-                T("Presets ($totalCount)", 20, FontWeight.SemiBold)
-                T("Hold custom to edit/delete", 14, color = C.InkMuted)
+            Column(Modifier.width(172.dp * androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceAtLeast(1f))) {
+                T("Presets ($totalCount)", 19, FontWeight.SemiBold)
+                T("Hold custom to edit/delete", 13, color = C.InkMuted, maxLines = 2)
             }
             LazyRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 items(builtIns, key = { "builtin_${it.name}" }) { p ->
@@ -233,7 +237,62 @@ private fun PresetCard(car: Car, onAdd: () -> Unit, onEdit: (Int, ClimatePreset)
                     PresetItemTile(p, onClick = { car.apply(p) }, onLongClick = { onEdit(idx, p) })
                 }
             }
-            DButton("+ Add preset", onAdd, style = BtnStyle.Primary, height = 74.dp, minWidth = 176.dp)
+            DButton("+ Add preset", onAdd, style = BtnStyle.Primary, height = 68.dp, minWidth = 176.dp)
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun FavouriteAppsBar(onNavigate: (Screen) -> Unit) {
+    val ctx = LocalContext.current
+    val c = ctx.container
+    val all by c.apps.apps.collectAsState()
+    val favs = c.apps.dock(all, c.prefs.dock)
+    DCard(Modifier.fillMaxWidth(), padding = 12.dp) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.width(172.dp * androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceAtLeast(1f))) {
+                T("Favourite apps", 19, FontWeight.SemiBold)
+                T(
+                    if (favs.isEmpty()) "Pin apps on the Apps page" else "Tap to open · hold to remove",
+                    13,
+                    color = C.InkMuted,
+                    maxLines = 2,
+                )
+            }
+            if (favs.isEmpty()) {
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    T("No favourite apps pinned yet.", 16, color = C.InkMuted)
+                }
+            } else {
+                LazyRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(favs, key = { it.pkg }) { app ->
+                        Row(
+                            Modifier
+                                .height(62.dp)
+                                .clip(Radius4)
+                                .background(C.P.btnLightest)
+                                .let { if (C.P.dark) it else it.border(1.dp, C.Line, Radius4) }
+                                .combinedClickable(
+                                    onClick = { c.apps.launch(app) },
+                                    onLongClick = {
+                                        c.apps.togglePin(app.pkg)
+                                        Toast.makeText(ctx, "Removed ${app.label} from favourites", Toast.LENGTH_SHORT).show()
+                                    },
+                                )
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            val icon = app.icon
+                            if (icon != null) Image(icon, app.label, Modifier.size(42.dp).clip(Radius4))
+                            else Box(Modifier.size(42.dp).clip(Radius4).background(C.P.btnLight))
+                            T(app.label, 16, FontWeight.Medium, color = C.P.btnInk, maxLines = 1, modifier = Modifier.widthIn(max = 150.dp))
+                        }
+                    }
+                }
+            }
+            DButton("All apps", { onNavigate(Screen.APPS) }, height = 62.dp, minWidth = 140.dp, textSize = 16)
         }
     }
 }
@@ -241,8 +300,10 @@ private fun PresetCard(car: Car, onAdd: () -> Unit, onEdit: (Int, ClimatePreset)
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PresetItemTile(preset: ClimatePreset, onClick: () -> Unit, onLongClick: (() -> Unit)?) {
+    // Grows with the Font size setting, so the name and summary aren't cut off at Large / Extra large.
+    val fs = androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceAtLeast(1f)
     Column(
-        Modifier.width(244.dp).height(78.dp).clip(Radius4).background(C.P.btnLightest)
+        Modifier.width(244.dp * fs).height(70.dp * fs).clip(Radius4).background(C.P.btnLightest)
             .let { if (C.P.dark) it else it.border(1.dp, C.Line, Radius4) }
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(horizontal = 14.dp, vertical = 6.dp),

@@ -154,7 +154,7 @@ data class ClimatePreset(
 }
 
 /** All user settings in one SharedPreferences file. [changes] ticks on every write so Compose can react. */
-class Prefs(ctx: Context) {
+class Prefs(ctx: Context) : com.sharkhome.launcher.homeassistant.HaTabStorage {
     private val sp = ctx.getSharedPreferences("sharkhome", Context.MODE_PRIVATE)
     private val _changes = MutableStateFlow(0)
     val changes: StateFlow<Int> = _changes
@@ -203,10 +203,6 @@ class Prefs(ctx: Context) {
     var navPackage: String?
         get() = sp.getString("navPkg", null)
         set(v) = edit { putString("navPkg", v) }
-
-    var wadingDepthMm: Int
-        get() = sp.getInt("wadingMm", 0)
-        set(v) = edit { putInt("wadingMm", v) }
 
     var pitchOffset: Float
         get() = sp.getFloat("pitchOff2", 0f)
@@ -278,6 +274,14 @@ class Prefs(ctx: Context) {
         }
         set(v) = edit { putString("advancedMemory", JSONObject(v as Map<*, *>).toString()) }
 
+    /** What each car setting was before SharkOS-CE first remembered it (key -> label), for Restore BYD defaults (GitHub #12). */
+    var bydOriginals: Map<String, String>
+        get() {
+            val o = runCatching { JSONObject(sp.getString("bydOriginals", "{}") ?: "{}") }.getOrElse { JSONObject() }
+            return o.keys().asSequence().associateWith { o.getString(it) }
+        }
+        set(v) = edit { putString("bydOriginals", JSONObject(v as Map<*, *>).toString()) }
+
     /** Start SharkOS-CE's background helper when the head unit boots, and restore Advanced Settings. */
     var autoStart: Boolean
         get() = sp.getBoolean("autoStart", true)
@@ -318,6 +322,20 @@ class Prefs(ctx: Context) {
         get() = sp.getString("navPosition", "left") ?: "left"
         set(v) = edit { putString("navPosition", v) }
 
+    /**
+     * Text size for the whole app: 0 Small (the original size), 1 Normal (default, the old Extra large), 2 Large, 3 Extra large.
+     * v0.6.845 rescaled the steps under new keys; the old "fontSize" (0 Small 0.88, 1 Medium, 2 Large, 3 Extra large)
+     * carries over once: Small stays Small, anything bigger becomes the new Normal.
+     */
+    var fontSize: Int
+        get() = sp.getInt("textSize", if (sp.contains("fontSize")) (if (sp.getInt("fontSize", 1) == 0) 0 else 1) else 1).coerceIn(0, 3)
+        set(v) = edit { putInt("textSize", v.coerceIn(0, 3)) }
+
+    /** Size of the sidebar and the slide-out menu, same four steps and the same one-time carry-over (old key "uiSize"). */
+    var uiSize: Int
+        get() = sp.getInt("menuSize", if (sp.contains("uiSize")) (if (sp.getInt("uiSize", 1) == 0) 0 else 1) else 1).coerceIn(0, 3)
+        set(v) = edit { putInt("menuSize", v.coerceIn(0, 3)) }
+
     /** "auto" (follows BYD's light/dark theme via Android night mode), "light", "dark" or "shark" (dark in deep-sea blue). */
     var themeMode: String
         get() = sp.getString("theme", "auto") ?: "auto"
@@ -348,6 +366,16 @@ class Prefs(ctx: Context) {
         get() = sp.getString("aaProjectionMode", "cluster") ?: "cluster"
         set(v) = edit { putString("aaProjectionMode", v) }
 
+    /**
+     * How Android Auto video scales inside the Map widget:
+     * "auto" = Fill (crop edges, 1:1) for Map Only (cluster), Fit (whole view, 1:1) for Full AA Screen,
+     * "fit" = Fit entire active AA view inside the widget (1:1, never crops edges),
+     * "fill" = Fill widget edge-to-edge (1:1, no bars, crops outer edges).
+     */
+    var aaProjectionScale: String
+        get() = sp.getString("aaProjectionScale", "auto") ?: "auto"
+        set(v) = edit { putString("aaProjectionScale", v) }
+
     /** Customised list of gauges to display on the Gauges screen. */
     var gaugesList: List<String>
         get() {
@@ -366,12 +394,46 @@ class Prefs(ctx: Context) {
         set(v) = edit { putString("homeLayout", v) }
 
     /**
-     * Home screen widgets on the 12 × 8 grid (v0.6+): "type,x,y,w,h,param,hidden+hidden;…". Null until the driver first
-     * edits the layout; until then the old [homeLayout] columns are converted on the fly.
+     * Home screen widgets on the configurable grid (v0.6+): "type,x,y,w,h,param,hidden+hidden;…". Null until the driver
+     * first edits the layout; until then the old [homeLayout] columns are converted on the fly.
      */
     var homeGrid: String?
         get() = sp.getString("homeGrid", null)
         set(v) = edit { putString("homeGrid", v) }
+
+    /** Home screen grid dimensions preset id: "8x6", "12x8" (default), "16x10", or "24x12". */
+    var homeGridSize: String
+        get() = sp.getString("homeGridSize", "12x8") ?: "12x8"
+        set(v) = edit { putString("homeGridSize", v) }
+
+    /**
+     * The Home layout as last edited, and the grid size it was edited on. Switching grid sizes always rescales from
+     * this copy, so going 12 × 8 → 24 × 12 → 12 × 8 gives back exactly the original layout instead of drifting.
+     */
+    var homeGridBase: String?
+        get() = sp.getString("homeGridBase", null)
+        set(v) = edit { putString("homeGridBase", v) }
+    var homeGridBaseSize: String?
+        get() = sp.getString("homeGridBaseSize", null)
+        set(v) = edit { putString("homeGridBaseSize", v) }
+
+    /** The same master copy for Quick controls (see [homeGridBase]). */
+    var quickGridBase: String?
+        get() = sp.getString("quickGridBase", null)
+        set(v) = edit { putString("quickGridBase", v) }
+    var quickGridBaseSize: String?
+        get() = sp.getString("quickGridBaseSize", null)
+        set(v) = edit { putString("quickGridBaseSize", v) }
+
+    /** Customisable Quick controls grid: "type,x,y,w,h,param,hidden+hidden;…". Null = built-in default layout. */
+    var quickGrid: String?
+        get() = sp.getString("quickGrid", null)
+        set(v) = edit { putString("quickGrid", v) }
+
+    /** Quick controls grid dimensions preset id: "8x6", "12x8" (default), "16x10", or "24x12". */
+    var quickGridSize: String
+        get() = sp.getString("quickGridSize", "12x8") ?: "12x8"
+        set(v) = edit { putString("quickGridSize", v) }
 
     /** Fuel tank size in litres, for the Fuel widget's "litres left" estimate (Shark 6: 60 L). */
     var fuelTankL: Double
@@ -430,6 +492,108 @@ class Prefs(ctx: Context) {
     var lastUpdateCheckMs: Long
         get() = sp.getLong("lastUpdateCheckMs", 0L)
         set(v) = edit { putLong("lastUpdateCheckMs", v) }
+
+    /** Release tag whose update banner the user closed with × (also stops the popup; empty = none dismissed). */
+    var dismissedUpdateTag: String
+        get() = sp.getString("dismissedUpdateTag", "") ?: ""
+        set(v) = edit { putString("dismissedUpdateTag", v) }
+
+    /** Release tag whose update popup the user answered "Later" (the banner keeps showing; empty = none). */
+    var dismissedUpdateAlertTag: String
+        get() = sp.getString("dismissedUpdateAlertTag", "") ?: ""
+        set(v) = edit { putString("dismissedUpdateAlertTag", v) }
+
+    /** Home Assistant integration (local URL for home Wi-Fi, optional remote URL, Long-Lived Access Token). */
+    var haLocalUrl: String
+        get() = sp.getString("haLocalUrl", "") ?: ""
+        set(v) = edit { putString("haLocalUrl", v.trim()) }
+
+    var haRemoteUrl: String
+        get() = sp.getString("haRemoteUrl", "") ?: ""
+        set(v) = edit { putString("haRemoteUrl", v.trim()) }
+
+    var haToken: String
+        get() = sp.getString("haToken", "") ?: ""
+        set(v) = edit { putString("haToken", v.trim()) }
+
+    var haPollSeconds: Int
+        get() = sp.getInt("haPollSeconds", 20).coerceIn(5, 300)
+        set(v) = edit { putInt("haPollSeconds", v.coerceIn(5, 300)) }
+
+    override var haDefaultEntities: List<String>
+        get() = (sp.getString("haDefaultEntities", "") ?: "")
+            .split('~')
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+        set(v) = edit {
+            putString("haDefaultEntities", v.map { it.trim() }.filter { it.isNotBlank() }.distinct().joinToString("~"))
+        }
+
+    override var haTabCards: List<com.sharkhome.launcher.homeassistant.HaTabCard>
+        get() = com.sharkhome.launcher.homeassistant.HaTabStore.decodeCards(sp.getString("haTabCards", "") ?: "")
+        set(v) = edit {
+            putString("haTabCards", com.sharkhome.launcher.homeassistant.HaTabStore.encodeCards(v))
+        }
+
+    override var haTabCardsSeeded: Boolean
+        get() = sp.getBoolean("haTabCardsSeeded", false)
+        set(v) = edit { putBoolean("haTabCardsSeeded", v) }
+
+    override var haTabVisible: Boolean
+        get() = sp.getBoolean("haTabVisible", false)
+        set(v) = edit { putBoolean("haTabVisible", v) }
+
+    override var haTabAutoShown: Boolean
+        get() = sp.getBoolean("haTabAutoShown", false)
+        set(v) = edit { putBoolean("haTabAutoShown", v) }
+
+    fun seedHaTabCardsIfNeeded(): List<com.sharkhome.launcher.homeassistant.HaTabCard> =
+        com.sharkhome.launcher.homeassistant.HaTabStore.seedStorageIfNeeded(this)
+
+    fun clearHaCredentials() {
+        haLocalUrl = ""
+        haRemoteUrl = ""
+        haToken = ""
+        com.sharkhome.launcher.homeassistant.HaTabStore.onClearCredentials(this)
+    }
+
+    val haConfigured: Boolean
+        get() = (haLocalUrl.isNotBlank() || haRemoteUrl.isNotBlank()) && haToken.isNotBlank()
+
+    /** Weather widget bottom strip: "daily" (5-day), "hourly" (next hours), or "both" (tall widget). */
+    var weatherForecastMode: String
+        get() = sp.getString("weatherForecastMode", "daily") ?: "daily"
+        set(v) = edit { putString("weatherForecastMode", v) }
+
+    /** true = follow car GPS (using pinned city only as fallback), false = always use pinned city. */
+    var weatherUseGps: Boolean
+        get() = sp.getBoolean("weatherUseGps", true)
+        set(v) = edit { putBoolean("weatherUseGps", v) }
+
+    var weatherPinnedName: String
+        get() = sp.getString("weatherPinnedName", "") ?: ""
+        set(v) = edit { putString("weatherPinnedName", v.trim()) }
+
+    var weatherPinnedLat: Double?
+        get() = sp.getString("weatherPinnedLat", null)?.toDoubleOrNull()
+        set(v) = edit { if (v == null) remove("weatherPinnedLat") else putString("weatherPinnedLat", v.toString()) }
+
+    var weatherPinnedLon: Double?
+        get() = sp.getString("weatherPinnedLon", null)?.toDoubleOrNull()
+        set(v) = edit { if (v == null) remove("weatherPinnedLon") else putString("weatherPinnedLon", v.toString()) }
+
+    var weatherLastLat: Double?
+        get() = sp.getString("weatherLastLat", null)?.toDoubleOrNull()
+        set(v) = edit { if (v == null) remove("weatherLastLat") else putString("weatherLastLat", v.toString()) }
+
+    var weatherLastLon: Double?
+        get() = sp.getString("weatherLastLon", null)?.toDoubleOrNull()
+        set(v) = edit { if (v == null) remove("weatherLastLon") else putString("weatherLastLon", v.toString()) }
+
+    /** Last fetched weather JSON so the widget renders immediately on start-up before GPS locks. */
+    var weatherCacheJson: String?
+        get() = sp.getString("weatherCacheJson", null)
+        set(v) = edit { if (v == null) remove("weatherCacheJson") else putString("weatherCacheJson", v) }
 
     /**
      * Marks that the in-app updater is about to replace our own APK so the new process reopens [MainActivity] on

@@ -23,16 +23,6 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AcUnit
-import androidx.compose.material.icons.rounded.Bolt
-import androidx.compose.material.icons.rounded.Cloud
-import androidx.compose.material.icons.rounded.Grain
-import androidx.compose.material.icons.rounded.NightsStay
-import androidx.compose.material.icons.rounded.Umbrella
-import androidx.compose.material.icons.rounded.WbCloudy
-import androidx.compose.material.icons.rounded.WbSunny
-import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -45,7 +35,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -96,8 +85,6 @@ import com.sharkhome.launcher.ui.components.T
 import com.sharkhome.launcher.ui.components.ThinBar
 import com.sharkhome.launcher.ui.components.fmt
 import com.sharkhome.launcher.ui.components.prefsTick
-import com.sharkhome.launcher.weather.Weather
-import com.sharkhome.launcher.weather.WeatherRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -106,8 +93,21 @@ import java.util.Locale
 // ---------------------------------------------------------------- model
 // ---------------------------------------------------------------- model
 
+/** Available grid dimensions for Home and Quick Controls screens. */
+enum class GridPreset(val id: String, val label: String, val shortLabel: String, val cols: Int, val rows: Int) {
+    LARGE("8x6", "8 × 6 · Large", "8 × 6", 8, 6),
+    STANDARD("12x8", "12 × 8 · Standard", "12 × 8", 12, 8),
+    COMPACT("16x10", "16 × 10 · Compact", "16 × 10", 16, 10),
+    FINE("24x12", "24 × 12 · Fine", "24 × 12", 24, 12);
+
+    companion object {
+        fun fromId(id: String?): GridPreset = entries.firstOrNull { it.id == id } ?: STANDARD
+        fun next(cur: GridPreset): GridPreset = entries[(cur.ordinal + 1) % entries.size]
+    }
+}
+
 /**
- * One widget on the home grid: its type, its cell rectangle ([x], [y], [w], [h] on a [GRID_COLS] × [GRID_ROWS] grid),
+ * One widget on a grid: its type, its cell rectangle ([x], [y], [w], [h] on a `cols × rows` grid),
  * an optional parameter (the gauge's reading) and the sections the driver switched off in its Options.
  */
 data class WidgetSpec(
@@ -121,7 +121,8 @@ data class WidgetSpec(
 ) {
     fun shows(option: String) = option !in hidden
     fun overlaps(o: WidgetSpec) = x < o.x + o.w && o.x < x + w && y < o.y + o.h && o.y < y + h
-    fun fits() = x >= 0 && y >= 0 && w >= 1 && h >= 1 && x + w <= GRID_COLS && y + h <= GRID_ROWS
+    fun fits(cols: Int = GRID_COLS, rows: Int = GRID_ROWS) =
+        x >= 0 && y >= 0 && w >= 1 && h >= 1 && x + w <= cols && y + h <= rows
 }
 
 data class WidgetOption(val id: String, val label: String)
@@ -141,12 +142,20 @@ data class WidgetType(
 const val GRID_COLS = 12
 const val GRID_ROWS = 8
 
+/** Effective minimum size for [t] on a `cols × rows` grid (shrinks slightly on smaller grids, stays agile on finer grids). */
+internal fun effectiveMinSize(t: WidgetType, cols: Int, rows: Int): Pair<Int, Int> {
+    val mw = if (cols < GRID_COLS) (t.minW.toDouble() * cols / GRID_COLS).roundToInt().coerceIn(1, cols)
+    else t.minW.coerceIn(1, cols)
+    val mh = if (rows < GRID_ROWS) (t.minH.toDouble() * rows / GRID_ROWS).roundToInt().coerceIn(1, rows)
+    else t.minH.coerceIn(1, rows)
+    return mw to mh
+}
+
 /** Default home screen: vehicle on the left, climate + shortcuts in the middle, media + map on the right. */
 const val DEFAULT_GRID = "vehicle,0,0,4,8;climate,4,0,4,5;shortcuts,4,5,4,3;media,8,0,4,5;map,8,5,4,3"
 
-/** Ready-made widget combinations for the edit banner's Layout button (all fit the 12 × 8 grid, no overlaps). */
 /** Type and position of each widget, sorted: two layouts with the same key look the same. */
-private fun layoutKey(list: List<WidgetSpec>) = list.map { "${it.type},${it.x},${it.y},${it.w},${it.h}" }.sorted().joinToString(";")
+internal fun layoutKey(list: List<WidgetSpec>) = list.map { "${it.type},${it.x},${it.y},${it.w},${it.h}" }.sorted().joinToString(";")
 
 val HOME_LAYOUT_PRESETS: List<Pair<String, String>> = listOf(
     "Default" to DEFAULT_GRID,
@@ -160,7 +169,7 @@ private fun opts(vararg p: Pair<String, String>) = p.map { WidgetOption(it.first
 // Lazy: it refers to QUICK_TILES, which is declared further down this file.
 val WIDGET_TYPES: List<WidgetType> by lazy { listOf(
     WidgetType("vehicle", "Shark 6", "Battery, fuel, range, power bar, tyres. Switches to the driving view in D/R.", 4, 8, 3, 3,
-        options = opts("image" to "Car picture", "energy" to "Battery & fuel", "range" to "Range", "power" to "Power bar",
+        options = opts("locks" to "Lock / Unlock", "image" to "Car picture", "energy" to "Battery & fuel", "range" to "Range", "power" to "Power bar",
             "odometer" to "Odometer", "averages" to "Average use", "charging" to "Charging & V2L", "tyres" to "Tyre pressures")),
     WidgetType("climate", "Climate", "Temperatures, fan, A/C and demist, seat heat/vent, presets.", 4, 5, 3, 2,
         options = opts("buttons" to "Wheel / Sync / Auto buttons", "temps" to "Temperatures", "fan" to "Fan speed",
@@ -171,8 +180,8 @@ val WIDGET_TYPES: List<WidgetType> by lazy { listOf(
         options = opts("speedo" to "Waze speedometer", "search" to "Navigate bar", "places" to "Home & Work")),
     WidgetType("shortcuts", "Apps & shortcuts", "Favourite apps plus Quick, Off-Road, Gauges, Vehicle and Apps.", 4, 3, 3, 1,
         options = opts("apps" to "Favourite apps", "pages" to "Page shortcuts")),
-    WidgetType("weather", "Weather", "Now and the next 5 days for where the car is.", 4, 3, 2, 2,
-        options = opts("forecast" to "5-day forecast")),
+    WidgetType("weather", "Weather", "Live conditions, hourly & 7-day forecast, UV, wind and sun times.", 4, 3, 2, 2,
+        options = opts("location" to "Location & update time", "details" to "Humidity, UV & sun times", "forecast" to "Forecast strip")),
     WidgetType("gauge", "Gauge", "Any reading you like: speed, power, battery, tilt, tyres…", 3, 3, 2, 1, multiple = true),
     WidgetType("power", "Power", "Big power / regen bar that reacts to the pedal.", 4, 2, 2, 2),
     WidgetType("trip", "Trip", "This trip's distance, time and energy.", 3, 2, 2, 2),
@@ -185,8 +194,13 @@ val WIDGET_TYPES: List<WidgetType> by lazy { listOf(
     WidgetType("battery_12v", "12V & Energy Split", "12V battery voltage, HV health, SOC target and the last 50 km energy split.", 4, 2, 3, 2),
     WidgetType("chassis", "Steering & Pedals", "Live steering angle, throttle & brake bars and the feel settings.", 4, 2, 3, 2),
     WidgetType("motors", "Motors & Engine", "Front/rear motor torque, bus voltage and engine RPM (unverified while driving).", 4, 2, 3, 2),
-    WidgetType("quick_controls", "Quick Controls", "One-tap toggles: wheel heat, HUD, wireless pad, blind spot, trailer, regen…", 4, 2, 2, 1,
+    WidgetType("quick_controls", "Quick Controls", "One-tap toggles: ESC, wheel heat, HUD, wireless pad, blind spot, trailer, regen…", 4, 2, 2, 1,
         options = QUICK_TILES.map { WidgetOption(it.id, it.label) }),
+    WidgetType("windows", "Windows", "All four windows: open %, Open / Vent / Close each or all, plus Close on Lock & Rain.", 4, 3, 3, 2,
+        options = opts("all_actions" to "Both fronts Open / Vent / Close buttons", "auto_switches" to "Close on Lock & Close in Rain")),
+    WidgetType("door_lock", "Door Lock", "Lock and unlock all doors, with live door-ajar status.", 3, 2, 2, 1),
+    WidgetType("home_assistant", "Home Assistant", "Live sensors and one-tap controls from Home Assistant.", 4, 3, 2, 2, multiple = true),
+    WidgetType("ha_gauge", "HA Gauge", "Live dial or bar gauge for any numeric Home Assistant sensor (power, battery, temp…).", 3, 3, 2, 1, multiple = true),
 ) }
 
 fun widgetType(id: String) = WIDGET_TYPES.firstOrNull { it.id == id }
@@ -196,12 +210,17 @@ fun serializeGrid(list: List<WidgetSpec>): String = list.joinToString(";") { s -
     listOf(s.type, s.x, s.y, s.w, s.h, s.param ?: "", s.hidden.joinToString("+")).joinToString(",")
 }
 
-fun parseGrid(raw: String): List<WidgetSpec> {
+fun parseGrid(
+    raw: String,
+    cols: Int = GRID_COLS,
+    rows: Int = GRID_ROWS,
+    typeLookup: (String) -> WidgetType? = ::widgetType,
+): List<WidgetSpec> {
     val out = mutableListOf<WidgetSpec>()
     raw.split(';').forEach { e ->
         val f = e.split(',')
         if (f.size < 5) return@forEach
-        val t = widgetType(f[0].trim()) ?: return@forEach
+        val t = typeLookup(f[0].trim()) ?: return@forEach
         val n = f.subList(1, 5).map { it.trim().toIntOrNull() ?: return@forEach }
         val s = WidgetSpec(
             t.id, n[0], n[1], n[2].coerceAtLeast(1), n[3].coerceAtLeast(1),
@@ -209,9 +228,90 @@ fun parseGrid(raw: String): List<WidgetSpec> {
             f.getOrNull(6)?.split('+')?.map { it.trim() }?.filter { it.isNotBlank() }?.toSet() ?: emptySet(),
         )
         // Drop anything off the grid or on top of an earlier widget rather than drawing a mess.
-        if (s.fits() && out.none { it.overlaps(s) }) out.add(s)
+        if (s.fits(cols, rows) && out.none { it.overlaps(s) }) out.add(s)
     }
     return out
+}
+
+/**
+ * Proportionally rescales a grid layout from ([fromCols] × [fromRows]) to ([toCols] × [toRows]), resolving any
+ * rounding overlaps so switching grid sizes preserves every widget that can still fit.
+ */
+fun rescaleGrid(
+    widgets: List<WidgetSpec>,
+    fromCols: Int,
+    fromRows: Int,
+    toCols: Int,
+    toRows: Int,
+): List<WidgetSpec> {
+    if (fromCols == toCols && fromRows == toRows) return widgets.filter { it.fits(toCols, toRows) }
+    val placed = mutableListOf<WidgetSpec>()
+    val ordered = widgets.sortedWith(compareBy({ it.y }, { it.x }))
+    for (s in ordered) {
+        val x1 = (s.x.toDouble() * toCols / fromCols).roundToInt().coerceIn(0, toCols - 1)
+        val x2 = ((s.x + s.w).toDouble() * toCols / fromCols).roundToInt().coerceIn(x1 + 1, toCols)
+        val y1 = (s.y.toDouble() * toRows / fromRows).roundToInt().coerceIn(0, toRows - 1)
+        val y2 = ((s.y + s.h).toDouble() * toRows / fromRows).roundToInt().coerceIn(y1 + 1, toRows)
+        val idealW = (x2 - x1).coerceIn(1, toCols - x1)
+        val idealH = (y2 - y1).coerceIn(1, toRows - y1)
+        val ideal = s.copy(x = x1, y = y1, w = idealW, h = idealH)
+        if (ideal.fits(toCols, toRows) && placed.none { it.overlaps(ideal) }) {
+            placed.add(ideal)
+            continue
+        }
+        // Fallback: try shrinking at the target corner, then scan for the nearest open slot.
+        var found: WidgetSpec? = null
+        val sizeTries = buildList {
+            for (h in idealH downTo 1) for (w in idealW downTo 1) add(w to h)
+        }.distinct()
+        outer@ for ((w, h) in sizeTries) {
+            val atOrigin = s.copy(x = x1.coerceAtMost(toCols - w), y = y1.coerceAtMost(toRows - h), w = w, h = h)
+            if (atOrigin.fits(toCols, toRows) && placed.none { it.overlaps(atOrigin) }) {
+                found = atOrigin
+                break@outer
+            }
+            for (cy in 0..toRows - h) {
+                for (cx in 0..toCols - w) {
+                    val cand = s.copy(x = cx, y = cy, w = w, h = h)
+                    if (placed.none { it.overlaps(cand) }) {
+                        found = cand
+                        break@outer
+                    }
+                }
+            }
+        }
+        if (found != null) placed.add(found)
+    }
+    return placed
+}
+
+/** Result of a grid-size switch: the layout for the new size, plus the master copy to keep (see [switchGridLayout]). */
+data class GridSwitch(val widgets: List<WidgetSpec>, val base: String, val baseSize: String)
+
+/**
+ * Switches a layout from grid [cur] to [next]. Rescaling rounds positions, so rescaling the previous result each time
+ * makes widgets drift; instead this rescales from the master copy ([base], edited on grid [baseSize]). The master is
+ * only trusted while it still matches [current] (it is ignored if the layout changed without it); otherwise
+ * [current] becomes the new master.
+ */
+fun switchGridLayout(
+    current: List<WidgetSpec>,
+    cur: GridPreset,
+    next: GridPreset,
+    base: String?,
+    baseSize: String?,
+    typeLookup: (String) -> WidgetType? = ::widgetType,
+): GridSwitch {
+    val b = GridPreset.entries.firstOrNull { it.id == baseSize }
+    if (base != null && b != null) {
+        val baseList = parseGrid(base, b.cols, b.rows, typeLookup)
+        if (baseList.isNotEmpty() &&
+            layoutKey(rescaleGrid(baseList, b.cols, b.rows, cur.cols, cur.rows)) == layoutKey(current)
+        ) {
+            return GridSwitch(rescaleGrid(baseList, b.cols, b.rows, next.cols, next.rows), base, b.id)
+        }
+    }
+    return GridSwitch(rescaleGrid(current, cur.cols, cur.rows, next.cols, next.rows), serializeGrid(current), cur.id)
 }
 
 /**
@@ -245,10 +345,37 @@ fun migrateColumns(old: String): List<WidgetSpec> {
     return out.ifEmpty { parseGrid(DEFAULT_GRID) }
 }
 
-/** First free spot for a new widget: its default size, else its smallest. */
-private fun place(list: List<WidgetSpec>, t: WidgetType): WidgetSpec? {
-    for ((w, h) in listOf(t.w to t.h, t.minW to t.h, t.w to t.minH, t.minW to t.minH).distinct()) {
-        for (y in 0..GRID_ROWS - h) for (x in 0..GRID_COLS - w) {
+/**
+ * Grows each widget into the free cells next to it (one cell at a time, down first, then right), so no empty block is left on
+ * the home screen. Never moves a widget and never overlaps another one.
+ */
+internal fun fillEmptySpace(list: List<WidgetSpec>, cols: Int = GRID_COLS, rows: Int = GRID_ROWS): List<WidgetSpec> {
+    val out = list.toMutableList()
+    var changed = true
+    while (changed) {
+        changed = false
+        for (i in out.indices) {
+            val s = out[i]
+            val down = s.copy(h = s.h + 1)
+            if (down.y + down.h <= rows && out.indices.none { it != i && out[it].overlaps(down) }) {
+                out[i] = down; changed = true; continue
+            }
+            val right = s.copy(w = s.w + 1)
+            if (right.x + right.w <= cols && out.indices.none { it != i && out[it].overlaps(right) }) {
+                out[i] = right; changed = true
+            }
+        }
+    }
+    return out
+}
+
+/** First free spot for a new widget on a `cols × rows` grid: its scaled default size, else its smallest. */
+internal fun placeWidget(list: List<WidgetSpec>, t: WidgetType, cols: Int = GRID_COLS, rows: Int = GRID_ROWS): WidgetSpec? {
+    val defW = (t.w.toDouble() * cols / GRID_COLS).roundToInt().coerceIn(1, cols)
+    val defH = (t.h.toDouble() * rows / GRID_ROWS).roundToInt().coerceIn(1, rows)
+    val (minW, minH) = effectiveMinSize(t, cols, rows)
+    for ((w, h) in listOf(defW to defH, minW to defH, defW to minH, minW to minH, 1 to 1).distinct()) {
+        for (y in 0..rows - h) for (x in 0..cols - w) {
             val s = WidgetSpec(t.id, x, y, w, h, if (t.id == "gauge") "speed" else null)
             if (list.none { it.overlaps(s) }) return s
         }
@@ -262,8 +389,13 @@ object HomeEdit {
     val overlayOpen = MutableStateFlow(false)
 }
 
+/** Edit mode for the customisable Quick controls screen. */
+object QuickEdit {
+    val editing = MutableStateFlow(false)
+}
+
 /** Which edges of a widget a resize handle moves. */
-private data class Edges(val left: Boolean = false, val top: Boolean = false, val right: Boolean = false, val bottom: Boolean = false)
+internal data class Edges(val left: Boolean = false, val top: Boolean = false, val right: Boolean = false, val bottom: Boolean = false)
 
 // ---------------------------------------------------------------- layout
 
@@ -273,51 +405,116 @@ private data class Edges(val left: Boolean = false, val top: Boolean = false, va
  * screen makes the window narrow, the same widgets stack in one scrolling column.
  */
 @Composable
-fun HomeLayout(car: Car, speed: Double?, driving: Boolean, onNavigate: (Screen) -> Unit) {
+fun HomeLayout(
+    car: Car,
+    speed: Double?,
+    driving: Boolean,
+    onNavigate: (Screen) -> Unit,
+    haDetailOpen: Boolean = false,
+    onOpenHaDetail: (String) -> Unit = {},
+) {
     val ctx = LocalContext.current
     val c = ctx.container
     prefsTick()
     LaunchedEffect(Unit) { c.weather.start() }
     val editing by HomeEdit.editing.collectAsState()
+    val gridPreset = GridPreset.fromId(c.prefs.homeGridSize)
+    val cols = gridPreset.cols
+    val rows = gridPreset.rows
     val stored = c.prefs.homeGrid
     val oldLayout = c.prefs.homeLayout
-    val widgets = remember(stored, oldLayout) { if (stored != null) parseGrid(stored) else migrateColumns(oldLayout) }
+    val widgets = remember(stored, oldLayout, cols, rows) {
+        val base = if (stored != null) parseGrid(stored, cols, rows) else rescaleGrid(migrateColumns(oldLayout), GRID_COLS, GRID_ROWS, cols, rows)
+        base.ifEmpty { rescaleGrid(parseGrid(DEFAULT_GRID), GRID_COLS, GRID_ROWS, cols, rows) }
+    }
     var picker by remember { mutableStateOf(false) }
     var optionsFor by remember { mutableStateOf<Int?>(null) }
     var addClimatePreset by remember { mutableStateOf(false) }
+    var weatherDetail by remember { mutableStateOf(false) }
 
-    LaunchedEffect(picker, optionsFor, addClimatePreset) {
-        HomeEdit.overlayOpen.value = picker || optionsFor != null || addClimatePreset
+    LaunchedEffect(picker, optionsFor, addClimatePreset, weatherDetail, haDetailOpen) {
+        HomeEdit.overlayOpen.value = picker || optionsFor != null || addClimatePreset || weatherDetail || haDetailOpen
     }
     DisposableEffect(Unit) {
         onDispose { HomeEdit.overlayOpen.value = false }
     }
 
     fun save(list: List<WidgetSpec>) {
-        c.prefs.homeGrid = serializeGrid(list)
+        val s = serializeGrid(list)
+        c.prefs.homeGrid = s
+        c.prefs.homeGridBase = s
+        c.prefs.homeGridBaseSize = gridPreset.id
+    }
+
+    fun switchGridSize(next: GridPreset) {
+        val sw = switchGridLayout(widgets, gridPreset, next, c.prefs.homeGridBase, c.prefs.homeGridBaseSize)
+        c.prefs.homeGridBase = sw.base
+        c.prefs.homeGridBaseSize = sw.baseSize
+        c.prefs.homeGridSize = next.id
+        c.prefs.homeGrid = serializeGrid(sw.widgets)
+    }
+
+    val scaledPresets = remember(cols, rows) {
+        HOME_LAYOUT_PRESETS.map { (name, raw) -> name to rescaleGrid(parseGrid(raw), GRID_COLS, GRID_ROWS, cols, rows) }
     }
 
     val content: @Composable (WidgetSpec, Modifier) -> Unit = { spec, m ->
-        WidgetContent(spec, car, speed, driving, onNavigate, m, onAddClimatePreset = { addClimatePreset = true })
+        WidgetContent(
+            spec,
+            car,
+            speed,
+            driving,
+            onNavigate,
+            m,
+            onAddClimatePreset = { addClimatePreset = true },
+            onOpenWeather = { weatherDetail = true },
+            onOpenHaDetail = onOpenHaDetail,
+        )
     }
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().padding(end = 24.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             if (editing) EditBanner(
+                title = "Editing home screen",
+                addLabel = "+ Add widget",
                 onAdd = { picker = true },
-                onReset = { c.prefs.homeGrid = DEFAULT_GRID },
+                onReset = { save(scaledPresets.first().second) },
                 onDone = { HomeEdit.editing.value = false },
-                layoutName = HOME_LAYOUT_PRESETS.firstOrNull { layoutKey(parseGrid(it.second)) == layoutKey(widgets) }?.first ?: "Custom",
+                layoutName = scaledPresets.firstOrNull { layoutKey(it.second) == layoutKey(widgets) }?.first ?: "Custom",
                 onNextLayout = {
-                    val cur = HOME_LAYOUT_PRESETS.indexOfFirst { layoutKey(parseGrid(it.second)) == layoutKey(widgets) }
-                    c.prefs.homeGrid = HOME_LAYOUT_PRESETS[(cur + 1) % HOME_LAYOUT_PRESETS.size].second
+                    val cur = scaledPresets.indexOfFirst { layoutKey(it.second) == layoutKey(widgets) }
+                    save(scaledPresets[(cur + 1) % scaledPresets.size].second)
                 },
+                gridLabel = gridPreset.shortLabel,
+                onNextGridSize = { switchGridSize(GridPreset.next(gridPreset)) },
+                // Grows widgets into any empty space, so no blank block is left (tap Reset to go back to the default layout).
+                onFillGaps = { save(fillEmptySpace(widgets, cols, rows)) },
             )
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                 if (maxWidth >= 1200.dp) {
-                    GridArea(widgets, editing, maxWidth, maxHeight, ::save, { optionsFor = it }, content)
+                    GridArea(
+                        widgets = widgets,
+                        editing = editing,
+                        editingState = HomeEdit.editing,
+                        width = maxWidth,
+                        height = maxHeight,
+                        cols = cols,
+                        rows = rows,
+                        typeLookup = ::widgetType,
+                        save = ::save,
+                        onOptions = { optionsFor = it },
+                        content = content,
+                    )
                 } else {
-                    NarrowList(widgets, editing, ::save, { optionsFor = it }, content)
+                    NarrowList(
+                        widgets = widgets,
+                        editing = editing,
+                        editingState = HomeEdit.editing,
+                        typeLookup = ::widgetType,
+                        save = ::save,
+                        onOptions = { optionsFor = it },
+                        content = content,
+                    )
                 }
             }
         }
@@ -327,7 +524,7 @@ fun HomeLayout(car: Car, speed: Double?, driving: Boolean, onNavigate: (Screen) 
                 car = car,
                 present = widgets.map { it.type }.toSet(),
                 onPick = { t ->
-                    val spot = place(widgets, t)
+                    val spot = placeWidget(widgets, t, cols, rows)
                     if (spot == null) {
                         Toast.makeText(ctx, "No room for ${t.title}: make a widget smaller or remove one first", Toast.LENGTH_LONG).show()
                     } else {
@@ -345,9 +542,15 @@ fun HomeLayout(car: Car, speed: Double?, driving: Boolean, onNavigate: (Screen) 
             } else {
                 WidgetOptions(
                     spec = spec,
+                    typeLookup = ::widgetType,
                     onChange = { new -> save(widgets.toMutableList().also { it[i] = new }) },
                     onRemove = { save(widgets.filterIndexed { j, _ -> j != i }); optionsFor = null },
                     onClose = { optionsFor = null },
+                    onOpenHaSettings = {
+                        optionsFor = null
+                        HomeEdit.editing.value = false
+                        onNavigate(Screen.HOME_ASSISTANT)
+                    },
                 )
             }
         }
@@ -364,22 +567,29 @@ fun HomeLayout(car: Car, speed: Double?, driving: Boolean, onNavigate: (Screen) 
                 onClose = { addClimatePreset = false },
             )
         }
+        if (weatherDetail) {
+            WeatherDetailModal(onClose = { weatherDetail = false })
+        }
     }
 }
 
 @Composable
-private fun GridArea(
+internal fun GridArea(
     widgets: List<WidgetSpec>,
     editing: Boolean,
+    editingState: MutableStateFlow<Boolean>,
     width: Dp,
     height: Dp,
+    cols: Int,
+    rows: Int,
+    typeLookup: (String) -> WidgetType?,
     save: (List<WidgetSpec>) -> Unit,
     onOptions: (Int) -> Unit,
     content: @Composable (WidgetSpec, Modifier) -> Unit,
 ) {
-    val gap = 16.dp
-    val pitchX = (width + gap) / GRID_COLS
-    val pitchY = (height + gap) / GRID_ROWS
+    val gap = if (cols >= 16) 10.dp else 16.dp
+    val pitchX = (width + gap) / cols
+    val pitchY = (height + gap) / rows
     val density = LocalDensity.current
     val pxX = with(density) { pitchX.toPx() }
     val pxY = with(density) { pitchY.toPx() }
@@ -394,20 +604,21 @@ private fun GridArea(
     fun candidate(s: WidgetSpec, d: Offset, e: Edges?): WidgetSpec {
         val dx = (d.x / pxX).roundToInt()
         val dy = (d.y / pxY).roundToInt()
-        if (e == null) return s.copy(x = (s.x + dx).coerceIn(0, GRID_COLS - s.w), y = (s.y + dy).coerceIn(0, GRID_ROWS - s.h))
-        val t = widgetType(s.type) ?: return s
+        if (e == null) return s.copy(x = (s.x + dx).coerceIn(0, cols - s.w), y = (s.y + dy).coerceIn(0, rows - s.h))
+        val t = typeLookup(s.type) ?: return s
+        val (minW, minH) = effectiveMinSize(t, cols, rows)
         var x = s.x
         var y = s.y
         var w = s.w
         var h = s.h
-        if (e.left) { val nx = (s.x + dx).coerceIn(0, s.x + s.w - t.minW); w = s.w + (s.x - nx); x = nx }
-        if (e.right) w = (s.w + dx).coerceIn(t.minW, GRID_COLS - s.x)
-        if (e.top) { val ny = (s.y + dy).coerceIn(0, s.y + s.h - t.minH); h = s.h + (s.y - ny); y = ny }
-        if (e.bottom) h = (s.h + dy).coerceIn(t.minH, GRID_ROWS - s.y)
+        if (e.left) { val nx = (s.x + dx).coerceIn(0, s.x + s.w - minW); w = s.w + (s.x - nx); x = nx }
+        if (e.right) w = (s.w + dx).coerceIn(minW, cols - s.x)
+        if (e.top) { val ny = (s.y + dy).coerceIn(0, s.y + s.h - minH); h = s.h + (s.y - ny); y = ny }
+        if (e.bottom) h = (s.h + dy).coerceIn(minH, rows - s.y)
         return s.copy(x = x, y = y, w = w, h = h)
     }
 
-    fun valid(i: Int, s: WidgetSpec) = s.fits() && current.withIndex().none { (j, o) -> j != i && o.overlaps(s) }
+    fun valid(i: Int, s: WidgetSpec) = s.fits(cols, rows) && current.withIndex().none { (j, o) -> j != i && o.overlaps(s) }
 
     fun begin(i: Int, e: Edges?) { active = i; delta = Offset.Zero; edges = e }
     fun finish() {
@@ -425,7 +636,7 @@ private fun GridArea(
     Box(Modifier.fillMaxSize()) {
         if (editing) {
             // Faint cell grid so it's clear where things will snap.
-            for (gy in 0 until GRID_ROWS) for (gx in 0 until GRID_COLS) {
+            for (gy in 0 until rows) for (gx in 0 until cols) {
                 Box(
                     Modifier.offset(pitchX * gx, pitchY * gy).size(pitchX - gap, pitchY - gap)
                         .clip(Radius4).border(1.dp, C.Line.copy(alpha = 0.45f), Radius4),
@@ -449,6 +660,8 @@ private fun GridArea(
                     WidgetFrame(
                         spec = s,
                         editing = editing,
+                        editingState = editingState,
+                        typeLookup = typeLookup,
                         onOptions = { onOptions(i) },
                         onRemove = { save(current.filterIndexed { j, _ -> j != i }) },
                         dragModifier = Modifier.pointerInput(i, pxX, pxY) {
@@ -489,9 +702,11 @@ private fun GridArea(
 
 /** Narrow window (BYD split screen): widgets stack in one scrolling column, in grid order. */
 @Composable
-private fun NarrowList(
+internal fun NarrowList(
     widgets: List<WidgetSpec>,
     editing: Boolean,
+    editingState: MutableStateFlow<Boolean>,
+    typeLookup: (String) -> WidgetType?,
     save: (List<WidgetSpec>) -> Unit,
     onOptions: (Int) -> Unit,
     content: @Composable (WidgetSpec, Modifier) -> Unit,
@@ -505,12 +720,14 @@ private fun NarrowList(
                     "vehicle" -> 980.dp
                     "climate" -> (s.h * 120).coerceIn(600, 820).dp
                     "media" -> 640.dp
-                    else -> (s.h * 120).coerceIn(160, 700).dp
+                    else -> (s.h * 120).coerceIn(180, 700).dp
                 }
                 Box(Modifier.fillMaxWidth().height(h)) {
                     WidgetFrame(
                         spec = s,
                         editing = editing,
+                        editingState = editingState,
+                        typeLookup = typeLookup,
                         onOptions = { onOptions(i) },
                         onRemove = { save(widgets.filterIndexed { j, _ -> j != i }) },
                         dragModifier = Modifier,
@@ -525,7 +742,7 @@ private fun NarrowList(
 }
 
 @Composable
-private fun WidgetContent(
+internal fun WidgetContent(
     spec: WidgetSpec,
     car: Car,
     speed: Double?,
@@ -534,6 +751,8 @@ private fun WidgetContent(
     m: Modifier,
     preview: Boolean = false,
     onAddClimatePreset: (() -> Unit)? = null,
+    onOpenWeather: (() -> Unit)? = null,
+    onOpenHaDetail: (String) -> Unit = {},
 ) {
     val hidden = spec.hidden
     when (spec.type) {
@@ -542,7 +761,7 @@ private fun WidgetContent(
         "media" -> MediaCard(m, hidden)
         "map" -> if (preview) MapPreviewCard(m, hidden) else MapCard(car, speed, m, hidden)
         "shortcuts" -> ShortcutRow(onNavigate, m, hidden, spec)
-        "weather" -> WeatherWidget(m, hidden)
+        "weather" -> WeatherWidget(spec, m, onOpenDetail = { onOpenWeather?.invoke() }, preview = preview)
         "gauge" -> GaugeWidget(spec, car, m)
         "power" -> DCard(m) { PowerBar(car) }
         "trip" -> TripWidget(car, m)
@@ -556,36 +775,70 @@ private fun WidgetContent(
         "chassis" -> ChassisWidget(car, m) { onNavigate(Screen.OFFROAD) }
         "motors" -> MotorsWidget(car, m) { onNavigate(Screen.GAUGES) }
         "quick_controls" -> QuickControlsWidget(car, spec, m, onOpen = { onNavigate(Screen.QUICK_SETTINGS) }, preview = preview)
+        "windows" -> WindowsControlCard(car, m, hidden = hidden, compact = spec.h <= 2)
+        "door_lock" -> DoorLockWidget(car, spec, m)
+        "home_assistant" -> HomeAssistantWidget(
+            spec = spec,
+            m = m,
+            preview = preview,
+            onOpenSettings = { onNavigate(Screen.HOME_ASSISTANT) },
+            onOpenTab = { onNavigate(Screen.HA_TAB) },
+            onOpenDetail = onOpenHaDetail,
+        )
+        "ha_gauge" -> HaGaugeWidget(
+            spec = spec,
+            m = m,
+            preview = preview,
+            onOpenSettings = { onNavigate(Screen.HOME_ASSISTANT) },
+            onOpenDetail = onOpenHaDetail,
+        )
     }
 }
 
 // ---------------------------------------------------------------- edit mode
 
 @Composable
-private fun EditBanner(onAdd: () -> Unit, onReset: () -> Unit, onDone: () -> Unit, layoutName: String, onNextLayout: () -> Unit) {
+internal fun EditBanner(
+    title: String = "Editing home screen",
+    addLabel: String = "+ Add widget",
+    onAdd: () -> Unit,
+    onReset: () -> Unit,
+    onDone: () -> Unit,
+    layoutName: String,
+    onNextLayout: () -> Unit,
+    gridLabel: String? = null,
+    onNextGridSize: (() -> Unit)? = null,
+    onFillGaps: (() -> Unit)? = null,
+) {
     Row(
-        Modifier.fillMaxWidth().clip(Radius4).background(C.SurfaceCard).padding(horizontal = 24.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp),
+        Modifier.fillMaxWidth().clip(Radius4).background(C.SurfaceCard).padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Column(Modifier.weight(1f)) {
-            T("Editing home screen", 22, FontWeight.Medium)
-            T("Drag a widget to move it. Drag the round handles on its edges to resize it. ⚙ chooses what it shows.", 16, color = C.InkMuted, maxLines = 2)
+            T(title, 22, FontWeight.Medium)
+            T("Drag to move, drag edge handles to resize, tap ⚙ for options.", 15, color = C.InkMuted, maxLines = 1)
         }
-        DButton("Layout: $layoutName", onNextLayout, minWidth = 220.dp)
-        DButton("+ Add widget", onAdd)
-        DButton("Reset layout", onReset)
-        DButton("Done", onDone, selected = true, minWidth = 140.dp)
+        if (gridLabel != null && onNextGridSize != null) {
+            DButton("Grid: $gridLabel", onNextGridSize, minWidth = 148.dp, textSize = 15)
+        }
+        DButton("Layout: $layoutName", onNextLayout, minWidth = 190.dp, textSize = 15)
+        DButton(addLabel, onAdd, textSize = 15)
+        if (onFillGaps != null) DButton("Fill gaps", onFillGaps, textSize = 15)
+        DButton("Reset", onReset, textSize = 15)
+        DButton("Done", onDone, selected = true, minWidth = 120.dp, textSize = 15)
     }
 }
 
 /**
- * A widget on the home screen. Outside edit mode it's just the content (with hold-to-edit). In edit mode a dimmed
+ * A widget on a customisable grid. Outside edit mode it's just the content (with hold-to-edit). In edit mode a dimmed
  * overlay takes the touches: drag it to move, the four edge handles and the corner resize, ⚙ opens the options.
  */
 @Composable
-private fun WidgetFrame(
+internal fun WidgetFrame(
     spec: WidgetSpec,
     editing: Boolean,
+    editingState: MutableStateFlow<Boolean>,
+    typeLookup: (String) -> WidgetType?,
     onOptions: () -> Unit,
     onRemove: () -> Unit,
     dragModifier: Modifier,
@@ -596,10 +849,10 @@ private fun WidgetFrame(
     val accent = LocalAccent.current
     // The hold detector stays attached in edit mode too (it ignores touches then): swapping it out mid-touch cancelled it
     // before it could swallow the release, which then landed on the edit controls (added a stray widget on 8 Nov).
-    Box(Modifier.fillMaxSize().holdToEdit { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress) }) {
+    Box(Modifier.fillMaxSize().holdToEdit(editingState) { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress) }) {
         content(spec, Modifier.fillMaxSize())
         if (!editing) return@Box
-        val t = widgetType(spec.type)
+        val t = typeLookup(spec.type)
         val title = t?.title ?: spec.type
         val small = spec.h <= 1
         Box(
@@ -614,7 +867,19 @@ private fun WidgetFrame(
                 }
             } else {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    T(if (spec.type == "gauge") "Gauge · ${ALL_GAUGES.firstOrNull { it.id == spec.param }?.label ?: spec.param}" else title, 22, FontWeight.Medium, Color.White)
+                    T(
+                        when (spec.type) {
+                            "gauge" -> "Gauge · ${ALL_GAUGES.firstOrNull { it.id == spec.param }?.label ?: spec.param}"
+                            "home_assistant" -> HaWidgetConfig.parse(spec.param).title
+                            "ha_gauge" -> HaGaugeConfig.parse(spec.param).let { g ->
+                                g.label.ifBlank { g.entityId.ifBlank { "HA Gauge" } }
+                            }
+                            else -> title
+                        },
+                        22,
+                        FontWeight.Medium,
+                        Color.White,
+                    )
                     T("${spec.w} × ${spec.h}", 16, color = Color.White.copy(alpha = 0.7f))
                     DButton("⚙ Options", onOptions, height = 52.dp, textSize = 17)
                 }
@@ -658,11 +923,11 @@ private fun ResizeHandle(modifier: Modifier, accent: Color, corner: Boolean = fa
  * the Initial pass so it works on top of buttons, and swallows the release so the button under the finger doesn't
  * fire. Moving the finger (dragging the volume bar, panning the map) cancels it.
  */
-private fun Modifier.holdToEdit(onStart: () -> Unit): Modifier = this.then(
-    Modifier.pointerInput(Unit) {
+private fun Modifier.holdToEdit(editingState: MutableStateFlow<Boolean>, onStart: () -> Unit): Modifier = this.then(
+    Modifier.pointerInput(editingState) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-            if (HomeEdit.editing.value) return@awaitEachGesture
+            if (editingState.value) return@awaitEachGesture
             val endedEarly = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
                 while (true) {
                     val ev = awaitPointerEvent(PointerEventPass.Initial)
@@ -674,7 +939,7 @@ private fun Modifier.holdToEdit(onStart: () -> Unit): Modifier = this.then(
             }
             if (endedEarly == null) {
                 // Held long enough: edit mode, and eat the rest of this touch.
-                HomeEdit.editing.value = true
+                editingState.value = true
                 onStart()
                 while (true) {
                     val ev = awaitPointerEvent(PointerEventPass.Initial)
@@ -687,7 +952,7 @@ private fun Modifier.holdToEdit(onStart: () -> Unit): Modifier = this.then(
 )
 
 @Composable
-private fun Modal(
+internal fun Modal(
     title: String,
     onClose: () -> Unit,
     width: Dp = 1100.dp,
@@ -708,14 +973,23 @@ private fun Modal(
 }
 
 @Composable
-private fun WidgetPicker(car: Car, present: Set<String>, onPick: (WidgetType) -> Unit, onClose: () -> Unit) {
-    Modal("Add a widget", onClose, width = 1280.dp) {
+internal fun WidgetPicker(
+    car: Car,
+    present: Set<String>,
+    onPick: (WidgetType) -> Unit,
+    onClose: () -> Unit,
+    types: List<WidgetType> = WIDGET_TYPES,
+    title: String = "Add a widget",
+    addedText: String = "Already on this screen",
+    previewContent: (@Composable (WidgetSpec, Modifier) -> Unit)? = null,
+) {
+    Modal(title, onClose, width = 1280.dp) {
         LazyVerticalGrid(
             GridCells.Fixed(3),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            items(WIDGET_TYPES, key = { it.id }) { t ->
+            items(types, key = { it.id }) { t ->
                 val added = t.id in present && !t.multiple
                 Column(
                     Modifier.fillMaxWidth().height(312.dp).clip(Radius4).background(C.P.btnLightest)
@@ -727,7 +1001,7 @@ private fun WidgetPicker(car: Car, present: Set<String>, onPick: (WidgetType) ->
                         Modifier.fillMaxWidth().height(184.dp).clip(Radius4).background(C.Surface).padding(10.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        WidgetPreview(type = t, car = car, modifier = Modifier.fillMaxSize())
+                        WidgetPreview(type = t, car = car, modifier = Modifier.fillMaxSize(), previewContent = previewContent)
                         if (added) {
                             Box(Modifier.matchParentSize().background(C.Surface.copy(alpha = 0.5f)))
                         }
@@ -747,7 +1021,7 @@ private fun WidgetPicker(car: Car, present: Set<String>, onPick: (WidgetType) ->
                                 T(if (added) "Added" else "${t.w} × ${t.h}", 13, FontWeight.Medium, C.InkMuted)
                             }
                         }
-                        T(if (added) "Already on the home screen" else t.about, 15, color = C.InkMuted, maxLines = 2)
+                        T(if (added) addedText else t.about, 15, color = C.InkMuted, maxLines = 2)
                     }
                 }
             }
@@ -759,7 +1033,12 @@ private fun WidgetPicker(car: Car, present: Set<String>, onPick: (WidgetType) ->
  * Renders a live, non-interactive scaled preview of [type] at its natural grid proportions inside the picker card.
  */
 @Composable
-private fun WidgetPreview(type: WidgetType, car: Car, modifier: Modifier = Modifier) {
+private fun WidgetPreview(
+    type: WidgetType,
+    car: Car,
+    modifier: Modifier = Modifier,
+    previewContent: (@Composable (WidgetSpec, Modifier) -> Unit)? = null,
+) {
     val previewSpec = remember(type.id) {
         WidgetSpec(
             type = type.id,
@@ -776,15 +1055,19 @@ private fun WidgetPreview(type: WidgetType, car: Car, modifier: Modifier = Modif
         modifier = modifier.clipToBounds().clearAndSetSemantics {},
         content = {
             Box(Modifier.fillMaxSize()) {
-                WidgetContent(
-                    spec = previewSpec,
-                    car = car,
-                    speed = null,
-                    driving = false,
-                    onNavigate = {},
-                    m = Modifier.fillMaxSize(),
-                    preview = true,
-                )
+                if (previewContent != null) {
+                    previewContent(previewSpec, Modifier.fillMaxSize())
+                } else {
+                    WidgetContent(
+                        spec = previewSpec,
+                        car = car,
+                        speed = null,
+                        driving = false,
+                        onNavigate = {},
+                        m = Modifier.fillMaxSize(),
+                        preview = true,
+                    )
+                }
             }
         },
     ) { measurables, constraints ->
@@ -908,8 +1191,15 @@ private fun MapPreviewCard(modifier: Modifier, hidden: Set<String> = emptySet())
 
 /** ⚙ Options for one widget: which sections it shows, and for a gauge which reading. */
 @Composable
-private fun WidgetOptions(spec: WidgetSpec, onChange: (WidgetSpec) -> Unit, onRemove: () -> Unit, onClose: () -> Unit) {
-    val t = widgetType(spec.type) ?: return
+internal fun WidgetOptions(
+    spec: WidgetSpec,
+    typeLookup: (String) -> WidgetType? = ::widgetType,
+    onChange: (WidgetSpec) -> Unit,
+    onRemove: () -> Unit,
+    onClose: () -> Unit,
+    onOpenHaSettings: () -> Unit = {},
+) {
+    val t = typeLookup(spec.type) ?: return
     val c = LocalContext.current.container
     val car = com.sharkhome.launcher.ui.components.rememberCar()
     val motion by c.motion.motion.collectAsState()
@@ -919,7 +1209,7 @@ private fun WidgetOptions(spec: WidgetSpec, onChange: (WidgetSpec) -> Unit, onRe
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (spec.type == "map") {
                 val sources = listOf("auto", "androidauto", "osm")
-                val sourceLabels = listOf("Auto (AA maps)", "Always AA", "Local map")
+                val sourceLabels = listOf("Auto (AA / CarPlay)", "Always AA / CarPlay", "Local map")
                 T("Map source", 20, FontWeight.Medium, C.InkSecondary)
                 LineSegmented(
                     options = sourceLabels,
@@ -927,13 +1217,34 @@ private fun WidgetOptions(spec: WidgetSpec, onChange: (WidgetSpec) -> Unit, onRe
                     onSelect = { c.prefs.mapSource = sources[it] },
                 )
                 val modes = listOf("cluster", "main", "tbt")
-                val modeLabels = listOf("Map Only (AA)", "Full AA Screen", "Turn-by-Turn HUD")
-                T("Android Auto projection", 20, FontWeight.Medium, C.InkSecondary)
+                val modeLabels = listOf("Map Only", "Full Screen", "Turn-by-Turn HUD")
+                T("Android Auto / CarPlay projection", 20, FontWeight.Medium, C.InkSecondary)
                 LineSegmented(
                     options = modeLabels,
                     selected = modes.indexOf(c.prefs.aaProjectionMode).coerceAtLeast(0),
-                    onSelect = { c.prefs.aaProjectionMode = modes[it] },
+                    onSelect = { c.prefs.aaProjectionMode = modes[it]; c.media.clearProjectionError() },
                 )
+                val scales = listOf("auto", "fit", "fill")
+                val scaleLabels = listOf("Auto", "Fit (whole view)", "Fill (crop edges)")
+                T("Android Auto / CarPlay scaling", 20, FontWeight.Medium, C.InkSecondary)
+                LineSegmented(
+                    options = scaleLabels,
+                    selected = scales.indexOf(c.prefs.aaProjectionScale).coerceAtLeast(0),
+                    onSelect = { c.prefs.aaProjectionScale = scales[it] },
+                )
+                T(
+                    when (c.prefs.aaProjectionScale) {
+                        "fit" -> "Shows 100% of the projected view with true 1:1 proportions (thin bars if the widget isn't widescreen)."
+                        "fill" -> "Fills the widget edge-to-edge with true 1:1 proportions (no bars, crops outer edges)."
+                        else -> "Auto uses Fill for Map Only and Fit for Full Screen so the dock stays visible."
+                    },
+                    14,
+                    color = C.InkMuted,
+                    maxLines = 2,
+                )
+            }
+            if (spec.type == "weather") {
+                WeatherWidgetOptions()
             }
             if (spec.type == "gauge") {
                 T("Reading", 20, FontWeight.Medium, C.InkSecondary)
@@ -979,7 +1290,21 @@ private fun WidgetOptions(spec: WidgetSpec, onChange: (WidgetSpec) -> Unit, onRe
                     }
                 }
             }
-            if (spec.type != "gauge" && t.options.isEmpty()) {
+            if (spec.type == "home_assistant") {
+                HomeAssistantWidgetOptions(
+                    spec = spec,
+                    onChange = onChange,
+                    onOpenSettings = onOpenHaSettings,
+                )
+            }
+            if (spec.type == "ha_gauge") {
+                HaGaugeWidgetOptions(
+                    spec = spec,
+                    onChange = onChange,
+                    onOpenSettings = onOpenHaSettings,
+                )
+            }
+            if (spec.type != "gauge" && spec.type != "home_assistant" && spec.type != "ha_gauge" && t.options.isEmpty()) {
                 T("This widget has nothing to switch off. Resize it with the handles on its edges.", 18, color = C.InkMuted, maxLines = 2)
             }
         }
@@ -1004,6 +1329,35 @@ internal data class QuickTile(
     val toggle: (Car) -> Unit,
 )
 
+/**
+ * Turning ESC OFF from a one-tap tile needs a second tap within 4 s (a toast asks for it), so a stray touch can't
+ * switch stability control off. Turning it back ON is always one tap.
+ */
+internal object EscConfirm {
+    private var armedAt = 0L
+
+    /** True when this tap confirms an earlier one; otherwise arms the confirm and shows the toast. */
+    fun confirmOff(ctx: android.content.Context): Boolean {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (armedAt > 0L && now - armedAt < 4_000L) { armedAt = 0L; return true }
+        armedAt = now
+        android.widget.Toast.makeText(ctx, "Tap ESC again to turn stability control OFF", android.widget.Toast.LENGTH_SHORT).show()
+        return false
+    }
+
+    /** Writes ESC [on]/off, asking for the confirm tap when turning it off. */
+    fun set(car: Car, ctx: android.content.Context, on: Boolean) {
+        if (!on && !confirmOff(ctx)) return
+        car.setLabel("chassis.stability", if (on) "on" else "off")
+    }
+}
+
+/** A tile tap: the ESC tile goes through [EscConfirm], every other tile toggles straight away. */
+internal fun tapQuickTile(t: QuickTile, car: Car, ctx: android.content.Context) {
+    if (t.id == "esc") EscConfirm.set(car, ctx, on = car.label("chassis.stability") == "off")
+    else t.toggle(car)
+}
+
 private fun onOff(id: String, label: String, icon: Ic, key: String) =
     QuickTile(id, label, icon, key, { it.on(key) }, { it.toggle(key) })
 
@@ -1012,6 +1366,11 @@ private fun onOff(id: String, label: String, icon: Ic, key: String) =
  * cargo light and screen rotation have no method on this firmware, so they'd be dead buttons).
  */
 internal val QUICK_TILES = listOf(
+    QuickTile(
+        "esc", "ESC", Ic.Shield, "chassis.stability",
+        { it.label("chassis.stability") != "off" },
+        { car -> car.setLabel("chassis.stability", if (car.label("chassis.stability") == "off") "on" else "off") },
+    ),
     onOff("wheel", "Wheel Heat", Ic.SteeringHeat, "seat.steeringWheelHeat"),
     onOff("hud", "HUD", Ic.Hud, "advanced.hud"),
     onOff("wireless", "Wireless Pad", Ic.WirelessPad, "advanced.wirelessCharge"),
@@ -1036,54 +1395,6 @@ private fun GaugeWidget(spec: WidgetSpec, car: Car, m: Modifier) {
     // Short or narrow widgets get the compact bar style; bigger ones the dial.
     if (spec.h <= 2 || spec.w <= 2) BarGaugeRow(def, def.read(car, motion), colour, m) {}
     else HeroGauge(def, def.read(car, motion), colour, m) {}
-}
-
-private fun weatherIcon(code: Int, day: Boolean): ImageVector = when (code) {
-    0, 1 -> if (day) Icons.Rounded.WbSunny else Icons.Rounded.NightsStay
-    2 -> Icons.Rounded.WbCloudy
-    3, 45, 48 -> Icons.Rounded.Cloud
-    51, 53, 55, 56, 57 -> Icons.Rounded.Grain
-    61, 63, 65, 66, 67, 80, 81, 82 -> Icons.Rounded.Umbrella
-    71, 73, 75, 77, 85, 86 -> Icons.Rounded.AcUnit
-    95, 96, 99 -> Icons.Rounded.Bolt
-    else -> Icons.Rounded.Cloud
-}
-
-@Composable
-private fun WeatherWidget(m: Modifier, hidden: Set<String> = emptySet()) {
-    val c = LocalContext.current.container
-    val w by c.weather.weather.collectAsState()
-    val status by c.weather.status.collectAsState()
-    DCard(m, onClick = { c.weather.refreshNow() }) {
-        val wx: Weather? = w
-        if (wx == null) {
-            T("Weather", 24, FontWeight.SemiBold)
-            T(status, 18, color = C.InkMuted, maxLines = 2)
-            return@DCard
-        }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-            Icon(weatherIcon(wx.code, wx.isDay), null, tint = C.Ink, modifier = Modifier.size(64.dp))
-            T("${wx.tempC.fmt(0)}°", 72, FontWeight.Light, lineHeight = 78)
-            Column(Modifier.weight(1f)) {
-                T(WeatherRepository.describe(wx.code), 22, FontWeight.Medium)
-                T(listOfNotNull(wx.feelsC?.let { "Feels ${it.fmt(0)}°" }, wx.windKmh?.let { "Wind ${it.fmt(0)} km/h" }).joinToString(" · "), 16, color = C.InkMuted)
-                wx.days.firstOrNull()?.let { d -> T("H ${d.maxC.fmt(0)}°  L ${d.minC.fmt(0)}°" + (d.rainPct?.let { "  ·  Rain $it%" } ?: ""), 16, color = C.InkMuted) }
-            }
-        }
-        Box(Modifier.weight(1f))
-        if (wx.days.size > 1 && "forecast" !in hidden) {
-            Row(Modifier.fillMaxWidth()) {
-                wx.days.drop(1).forEach { d ->
-                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        val day = runCatching { java.time.LocalDate.parse(d.dateIso).dayOfWeek.getDisplayName(java.time.format.TextStyle.SHORT, Locale.getDefault()) }.getOrDefault("")
-                        T(day, 16, color = C.InkMuted)
-                        Icon(weatherIcon(d.code, true), null, tint = C.InkSecondary, modifier = Modifier.size(30.dp))
-                        T("${d.maxC.fmt(0)}° / ${d.minC.fmt(0)}°", 16)
-                    }
-                }
-            }
-        }
-    }
 }
 
 @Composable
@@ -1352,6 +1663,7 @@ private fun MotorsWidget(car: Car, m: Modifier, onOpen: () -> Unit) {
 private fun QuickControlsWidget(car: Car, spec: WidgetSpec, m: Modifier, onOpen: () -> Unit, preview: Boolean = false) {
     val availableTiles = QUICK_TILES.filter { spec.shows(it.id) && car.available(it.key) }
     val tiles = if (preview && availableTiles.isEmpty()) QUICK_TILES.take(4) else availableTiles
+    val ctx = LocalContext.current
     DCard(m, spacing = 12.dp, padding = 20.dp) {
         if (spec.h >= 2) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             T("Quick Controls", 22, FontWeight.SemiBold, modifier = Modifier.weight(1f).clickable(onClick = onOpen))
@@ -1368,7 +1680,7 @@ private fun QuickControlsWidget(car: Car, spec: WidgetSpec, m: Modifier, onOpen:
             Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 rows.forEach { row ->
                     com.sharkhome.launcher.ui.components.TileRow(
-                        row.map { t -> com.sharkhome.launcher.ui.components.TileSpec(t.label, t.icon, t.isOn(car)) { t.toggle(car) } } +
+                        row.map { t -> com.sharkhome.launcher.ui.components.TileSpec(t.label, t.icon, t.isOn(car)) { tapQuickTile(t, car, ctx) } } +
                             List(perRow - row.size) { com.sharkhome.launcher.ui.components.TileSpec("", Ic.Plus, false, enabled = false) {} },
                         Modifier.weight(1f).fillMaxWidth(),
                         height = Dp.Unspecified,
@@ -1378,3 +1690,247 @@ private fun QuickControlsWidget(car: Car, spec: WidgetSpec, m: Modifier, onOpen:
         }
     }
 }
+
+@Composable
+private fun DoorLockWidget(car: Car, spec: WidgetSpec, m: Modifier) {
+    val lockState = car.label("body.locked")
+    val locked = lockState == "locked"
+    val unlocked = lockState == "unlocked"
+    val open = car.openDoors()
+    val compact = spec.h <= 1
+    DCard(m, spacing = if (compact) 0.dp else 12.dp, padding = if (compact) 14.dp else 20.dp) {
+        if (!compact) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                DsIcon(Ic.Lock, if (locked) LocalAccent.current else C.InkMuted, 20.dp)
+                T("Door Lock", 22, FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                if (open.isNotEmpty()) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(Modifier.size(8.dp).clip(CircleShape).background(C.Alert))
+                        T(open.joinToString(", ") + " open", 14, FontWeight.Medium, C.Alert)
+                    }
+                } else {
+                    T(
+                        when (lockState) {
+                            "locked" -> "Locked"
+                            "unlocked" -> "Unlocked"
+                            else -> "—"
+                        },
+                        15,
+                        FontWeight.Medium,
+                        if (locked) LocalAccent.current else C.InkMuted,
+                    )
+                }
+            }
+            Spacer(Modifier.weight(1f))
+        }
+        Row(
+            Modifier.fillMaxWidth().let { if (compact) it.fillMaxHeight() else it },
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            DButton(
+                text = "Lock",
+                onClick = { car.setLabel("body.locked", "locked") },
+                selected = locked,
+                modifier = Modifier.weight(1f),
+                height = if (compact) 52.dp else 56.dp,
+                textSize = 18,
+            )
+            DButton(
+                text = "Unlock",
+                onClick = { car.setLabel("body.locked", "unlocked") },
+                selected = unlocked,
+                modifier = Modifier.weight(1f),
+                height = if (compact) 52.dp else 56.dp,
+                textSize = 18,
+            )
+        }
+    }
+}
+
+private data class WindowControlItem(val label: String, val readKey: String, val ctlKey: String)
+
+private val WINDOWS = listOf(
+    WindowControlItem("Front left", "window.frontLeft", "window.ctl.frontLeft"),
+    WindowControlItem("Front right", "window.frontRight", "window.ctl.frontRight"),
+    WindowControlItem("Rear left", "window.rearLeft", "window.ctl.rearLeft"),
+    WindowControlItem("Rear right", "window.rearRight", "window.ctl.rearRight"),
+)
+
+/**
+ * Shared Windows control card used both as the Home screen "Windows" widget and on Quick controls.
+ * Supports All Open / Vent / Close, per-window live open % with Open / Vent / Close for all four windows,
+ * and Close on Lock / Close in Rain switches.
+ */
+@Composable
+internal fun WindowsControlCard(
+    car: Car,
+    modifier: Modifier = Modifier,
+    hidden: Set<String> = emptySet(),
+    compact: Boolean = false,
+) {
+    val accent = LocalAccent.current
+    val showAllActions = "all_actions" !in hidden
+    val showAutoSwitches = "auto_switches" !in hidden
+    DCard(
+        modifier,
+        padding = if (compact) 12.dp else 14.dp,
+        spacing = if (compact) 6.dp else 8.dp,
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            DsIcon(Ic.Window, accent, if (compact) 20.dp else 22.dp)
+            T("Windows", if (compact) 18 else 20, FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            if (showAllActions) {
+                DButton(
+                    text = "All Open",
+                    onClick = { car.setLabel("window.ctl.all", "open") },
+                    height = 36.dp,
+                    minWidth = 98.dp,
+                    textSize = 14,
+                )
+                DButton(
+                    text = "All Vent",
+                    onClick = { car.setLabel("window.ctl.all", "vent") },
+                    height = 36.dp,
+                    minWidth = 92.dp,
+                    textSize = 14,
+                )
+                DButton(
+                    text = "All Close",
+                    onClick = { car.setLabel("window.ctl.all", "closed") },
+                    height = 36.dp,
+                    minWidth = 100.dp,
+                    textSize = 14,
+                )
+            }
+        }
+
+        // All four windows: in one row on a wide card, two by two on a narrow one.
+        Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          WINDOWS.chunked(if (compact) 2 else 4).forEach { rowWindows ->
+          Row(
+            Modifier.weight(1f).fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            rowWindows.forEach { w ->
+                val pct = car.n(w.readKey)
+                val pctInt = pct?.toInt()?.coerceIn(0, 100)
+                val pctText = when {
+                    pctInt == null -> "—"
+                    pctInt == 0 -> "Closed"
+                    else -> "$pctInt% open"
+                }
+                Column(
+                    Modifier.weight(1f).fillMaxHeight().clip(Radius4)
+                        .border(1.dp, C.Line, Radius4)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    if (compact) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                T(w.label, 15, FontWeight.Medium, modifier = Modifier.weight(1f), maxLines = 1)
+                                T(pctText, 13, color = if ((pctInt ?: 0) > 0) accent else C.InkMuted, maxLines = 1)
+                            }
+                            ThinBar(pct?.let { (it / 100.0).toFloat() }, color = accent, height = 5.dp)
+                        }
+                    } else {
+                        // Roomy card: a window pane that fills from the top as the window opens, with the state in big text.
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            T(w.label, 18, FontWeight.Medium, maxLines = 1)
+                            Box(
+                                Modifier.weight(1f).fillMaxWidth().clip(Radius4).background(C.SurfacePanel).border(1.dp, C.Line, Radius4),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                                        .fillMaxHeight(((pctInt ?: 0) / 100f).coerceIn(0f, 1f))
+                                        .background(accent.copy(alpha = 0.30f)),
+                                )
+                                T(pctText, 26, FontWeight.Medium, color = if ((pctInt ?: 0) > 0) accent else C.InkSecondary, maxLines = 1)
+                            }
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        DButton(
+                            text = "Open",
+                            onClick = { car.setLabel(w.ctlKey, "open") },
+                            modifier = Modifier.weight(1f),
+                            height = 44.dp,
+                            minWidth = 0.dp,
+                            textSize = 14,
+                            hPad = 4.dp,
+                        )
+                        DButton(
+                            text = "Vent",
+                            onClick = { car.setLabel(w.ctlKey, "vent") },
+                            modifier = Modifier.weight(1f),
+                            height = 44.dp,
+                            minWidth = 0.dp,
+                            textSize = 14,
+                            hPad = 4.dp,
+                        )
+                        DButton(
+                            text = "Close",
+                            onClick = { car.setLabel(w.ctlKey, "closed") },
+                            modifier = Modifier.weight(1f),
+                            height = 44.dp,
+                            minWidth = 0.dp,
+                            textSize = 14,
+                            hPad = 4.dp,
+                        )
+                    }
+                }
+            }
+          }
+          }
+        }
+
+        if (showAutoSwitches) {
+            Hairline()
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                WindowAutoSwitch(
+                    label = "Close on Lock",
+                    car = car,
+                    key = "locks.lockCloseWindows",
+                    modifier = Modifier.weight(1f),
+                )
+                WindowAutoSwitch(
+                    label = "Close in Rain",
+                    car = car,
+                    key = "locks.rainCloseWindows",
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WindowAutoSwitch(label: String, car: Car, key: String, modifier: Modifier = Modifier) {
+    val available = car.available(key)
+    val on = car.on(key)
+    Row(
+        modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        T(label, 14, FontWeight.Medium, if (available) C.Ink else C.InkMuted, modifier = Modifier.weight(1f), maxLines = 1)
+        com.sharkhome.launcher.ui.components.PillSwitch(on, {
+            if (available) car.setLabel(key, if (it) "on" else "off")
+        })
+    }
+}
+

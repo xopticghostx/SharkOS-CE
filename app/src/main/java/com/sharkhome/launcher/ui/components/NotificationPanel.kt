@@ -167,7 +167,7 @@ fun NotificationPanel(open: Boolean, car: Car, onClose: () -> Unit) {
                     T("Vehicle controls", 18, FontWeight.Medium, C.InkSecondary)
                     carTiles.chunked(tilesPerRow).forEach { row ->
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            row.forEach { t -> PanelTile(t.icon, t.label, t.isOn(car), Modifier.weight(1f)) { t.toggle(car) } }
+                            row.forEach { t -> PanelTile(t.icon, t.label, t.isOn(car), Modifier.weight(1f)) { com.sharkhome.launcher.ui.screens.tapQuickTile(t, car, ctx) } }
                             repeat(tilesPerRow - row.size) { Box(Modifier.weight(1f)) }
                         }
                     }

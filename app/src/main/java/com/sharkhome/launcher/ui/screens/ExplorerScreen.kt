@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -97,7 +99,7 @@ fun ExplorerScreen() {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(Modifier.weight(1f)) {
                 Txt("Car explorer", 30, FontWeight.Medium)
-                Txt("Read-only. $status", 15, color = C.Text2)
+                Txt("Every reading the car gives the app, live. It only reads: it never changes anything in the car. $status", 15, color = C.Text2, maxLines = 2)
             }
             Box(
                 Modifier.height(52.dp).clip(Shape10).background(if (recording) C.Red else C.Raised)
@@ -114,12 +116,28 @@ fun ExplorerScreen() {
         }
 
         // Notes for the change log.
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Txt("MARK", 13, color = C.Text2)
-            MARKS.forEach { m -> Chip(m, false) { ex.mark(m) } }
+        // The notes wrap onto a second line when there are too many to fit (larger text), so none are hidden off to the side.
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Txt("Notes: tap one, then do it in the car", 13, color = C.Text2)
+            @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+            androidx.compose.foundation.layout.FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                MARKS.forEach { m -> Chip(m, false) { ex.mark(m) } }
+            }
         }
 
         Segmented(listOf("Live values", "Change log", "Sources", "System services"), tab, { tab = it }, Modifier.width(820.dp))
+        Txt(
+            when (tab) {
+                0 -> "Every reading from the car, updating live. A value that changes flashes blue."
+                1 -> "What changed while you were recording, with your notes. Use Export to save it."
+                2 -> "Which car services the readings come from. Tap one to see what it offers."
+                else -> "The head unit's system services and BYD parts. Only listed, never called."
+            },
+            14, color = C.Text2,
+        )
 
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (tab) {
@@ -150,12 +168,14 @@ private fun LiveTab(ex: CarExplorer) {
     var hideErrors by rememberSaveable { mutableStateOf(true) }
 
     Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-        Panel(Modifier.width(380.dp).fillMaxHeight(), spacing = 14.dp) {
+        // Wider with larger text, and scrollable so the how-to steps at the bottom are never cut off in a short window.
+        val panelFs = androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceAtLeast(1f)
+        Panel(Modifier.width(380.dp * panelFs).fillMaxHeight().verticalScroll(rememberScrollState()), spacing = 14.dp) {
             SearchField(query, { query = it }, "Search, e.g. light, turn, beam")
             Toggle("Only values that changed", changedOnly) { changedOnly = it }
             Toggle("Most recent change first", recentFirst) { recentFirst = it }
-            Toggle("Hide values that error", hideErrors) { hideErrors = it }
-            Toggle("Indexed getters (0–7)", indexed) {
+            Toggle("Hide readings the car didn't answer", hideErrors) { hideErrors = it }
+            Toggle("Include numbered readings (0–7)", indexed) {
                 indexed = it
                 ex.includeIndexed = it
                 ex.rediscover()
@@ -165,11 +185,12 @@ private fun LiveTab(ex: CarExplorer) {
                 interval = it
                 ex.intervalMs = listOf(500L, 1000L, 2000L)[it]
             })
-            Box(Modifier.weight(1f))
+            Box(Modifier.height(8.dp))
+            Txt("Finding what a car button does", 15, FontWeight.Medium)
             Txt(
-                "Tip: press Record, tap a note above, then do that thing in the car. " +
-                    "Values that change flash blue for a few seconds and land in the change log.",
-                14, color = C.Text2, maxLines = 6,
+                "1. Press Record (top right).\n2. Tap a note above, e.g. Driver door.\n3. Do that thing in the car.\n" +
+                    "4. Readings that change flash blue here and are saved in the Change log. Press Export to keep them.",
+                14, color = C.Text2, maxLines = 8,
             )
         }
 
@@ -185,10 +206,19 @@ private fun LiveTab(ex: CarExplorer) {
         }
         Panel(Modifier.weight(1f).fillMaxHeight(), padding = 0.dp, spacing = 0.dp) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
-                Txt("${rows.size} shown", 14, color = C.Text2, modifier = Modifier.weight(1f))
+                Txt("${rows.size} readings shown", 14, color = C.Text2, modifier = Modifier.weight(1f))
+                Txt("value now", 14, color = C.Text2, modifier = Modifier.width(520.dp))
                 Txt("changes", 14, color = C.Text2, modifier = Modifier.width(90.dp))
             }
-            LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+            if (values.isEmpty() && probes.isNotEmpty()) {
+                // First pass over 3000+ readings takes a few seconds; say so instead of showing a wall of placeholders.
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Txt("Reading the car…", 22, FontWeight.Medium)
+                        Txt("The first pass takes a few seconds. Values then update live.", 15, color = C.Text2)
+                    }
+                }
+            } else LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
                 items(rows, key = { it.first.id }) { (p, v) ->
                     val age = if (v != null && v.changedAt > 0) now - v.changedAt else Long.MAX_VALUE
                     val flash = age < 3000
@@ -201,7 +231,8 @@ private fun LiveTab(ex: CarExplorer) {
                             Txt(p.name, 16, FontWeight.Medium)
                             Txt(p.source, 13, color = C.Text2)
                         }
-                        Mono(v?.text ?: "…", if (v?.error == true) C.Text2 else C.Text, Modifier.width(520.dp))
+                        // No value yet = the first read pass is still running (about 3 s for all 3000+ getters).
+                        Mono(v?.text ?: "reading…", if (v == null || v.error) C.Text2 else C.Text, Modifier.width(520.dp))
                         Txt((v?.changes ?: 0).toString(), 15, color = if ((v?.changes ?: 0) > 0) C.Text else C.Text2, modifier = Modifier.width(90.dp))
                     }
                 }
@@ -337,7 +368,7 @@ private fun Mono(text: String, color: Color, modifier: Modifier) {
 @Composable
 private fun Chip(label: String, on: Boolean, onClick: () -> Unit) {
     Box(
-        Modifier.height(44.dp).clip(Shape10).background(if (on) LocalAccent.current else C.Card2)
+        Modifier.height(40.dp).clip(Shape10).background(if (on) LocalAccent.current else C.Card2)
             .border(1.dp, C.Line, Shape10).clickable(onClick = onClick).padding(horizontal = 16.dp),
         contentAlignment = Alignment.Center,
     ) { Txt(label, 15) }
@@ -345,8 +376,9 @@ private fun Chip(label: String, on: Boolean, onClick: () -> Unit) {
 
 @Composable
 private fun Toggle(label: String, on: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().height(52.dp).clickable { onChange(!on) }, verticalAlignment = Alignment.CenterVertically) {
-        Txt(label, 16, modifier = Modifier.weight(1f))
+    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).clickable { onChange(!on) }, verticalAlignment = Alignment.CenterVertically) {
+        // Two lines allowed, so a long label wraps instead of being cut off with "…".
+        Txt(label, 16, modifier = Modifier.weight(1f).padding(end = 12.dp), maxLines = 2)
         Box(Modifier.width(44.dp).height(24.dp).clip(Shape10).background(if (on) LocalAccent.current else C.Raised), contentAlignment = if (on) Alignment.CenterEnd else Alignment.CenterStart) {
             Box(Modifier.padding(3.dp).width(18.dp).height(18.dp).clip(Shape10).background(Color.White))
         }
@@ -354,7 +386,7 @@ private fun Toggle(label: String, on: Boolean, onChange: (Boolean) -> Unit) {
 }
 
 @Composable
-private fun SearchField(value: String, onChange: (String) -> Unit, hint: String) {
+internal fun SearchField(value: String, onChange: (String) -> Unit, hint: String) {
     Box(Modifier.fillMaxWidth().height(52.dp).clip(Shape10).background(C.Seg).padding(horizontal = 16.dp), contentAlignment = Alignment.CenterStart) {
         if (value.isEmpty()) Txt(hint, 16, color = C.Text2)
         BasicTextField(

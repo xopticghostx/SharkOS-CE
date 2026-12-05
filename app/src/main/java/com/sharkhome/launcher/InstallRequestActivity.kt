@@ -88,7 +88,7 @@ class InstallRequestActivity : ComponentActivity() {
             }
 
             SharkTheme(accent = Color(c.prefs.accent), dark = dark, shark = c.prefs.themeMode == "shark") {
-                DesignCanvas {
+                DesignCanvas(com.sharkhome.launcher.ui.FontScales[c.prefs.fontSize]) {
                     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f)).clickable { }, contentAlignment = Alignment.Center) {
                         DCard(Modifier.width(720.dp), padding = 28.dp, spacing = 14.dp) {
                             when (val s = step) {

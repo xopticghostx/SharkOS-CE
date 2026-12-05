@@ -54,6 +54,8 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -111,7 +113,11 @@ import kotlinx.coroutines.delay
  * driving view (speed, power bar, brake lights) when the car is in D or R, or moving.
  */
 @Composable
-fun DashboardScreen(onNavigate: (Screen) -> Unit) {
+fun DashboardScreen(
+    onNavigate: (Screen) -> Unit,
+    haDetailOpen: Boolean = false,
+    onOpenHaDetail: (String) -> Unit = {},
+) {
     val car = rememberCar()
     val c = LocalContext.current.container
     val motion by c.motion.motion.collectAsState()
@@ -125,7 +131,7 @@ fun DashboardScreen(onNavigate: (Screen) -> Unit) {
     val driving = gear == "D" || gear == "R" || (speed ?: 0.0) > 3.0
 
     // The home screen is a set of widgets the driver can add, remove, move and resize (HomeWidgets.kt).
-    HomeLayout(car, speed, driving, onNavigate)
+    HomeLayout(car, speed, driving, onNavigate, haDetailOpen = haDetailOpen, onOpenHaDetail = onOpenHaDetail)
 }
 
 @Composable
@@ -154,7 +160,7 @@ private val DOORS = listOf(
     "door.rearRight" to "Rear right door", "door.tailgate" to "Tailgate", "door.bonnet" to "Bonnet",
 )
 
-private fun Car.openDoors(): List<String> = DOORS.filter { label(it.first) == "open" }.map { it.second }
+internal fun Car.openDoors(): List<String> = DOORS.filter { label(it.first) == "open" }.map { it.second }
 
 /** Short drive-energy mode for the badge: EV / HEV, or the raw code until it's known. */
 private fun Car.modeBadge(): String? = when (val l = label("vehicle.powerMode")) {
@@ -183,6 +189,26 @@ internal fun VehicleCard(car: Car, modifier: Modifier = Modifier.fillMaxWidth(),
             }
             Box(Modifier.weight(1f))
             T(car.parkedLine(), 16, color = C.InkMuted)
+            if ("locks" !in hidden) {
+                val locked = car.label("body.locked") == "locked"
+                Row(
+                    Modifier
+                        .height(36.dp)
+                        .clip(Radius4)
+                        .background(if (locked) LocalAccent.current else C.P.btnLightest)
+                        .let { if (!locked && !C.P.dark) it.border(1.dp, C.Line, Radius4) else it }
+                        .clickable(onClickLabel = if (locked) "Unlock doors" else "Lock doors") {
+                            car.setLabel("body.locked", if (locked) "unlocked" else "locked")
+                        }
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val fg = if (locked) C.OnAccent else C.P.btnInk
+                    DsIcon(Ic.Lock, fg, 16.dp)
+                    T(if (locked) "Unlock" else "Lock", 14, if (locked) FontWeight.Medium else FontWeight.Normal, fg)
+                }
+            }
         }
         val open = car.openDoors()
         if (open.isNotEmpty()) {
@@ -295,7 +321,8 @@ internal fun DrivingCard(car: Car, speed: Double?, modifier: Modifier = Modifier
             }
         }
         PowerBar(car)
-        CarImage(Modifier.fillMaxWidth().height(180.dp), CarView.REAR)
+        // Takes the space left over (like the parked card), so the stats sit evenly down the card at any widget size.
+        CarImage(Modifier.fillMaxWidth().weight(1f).heightIn(min = 60.dp), CarView.REAR)
         Hairline()
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             LabelValue("Drive mode", car.readable("drive.roadMode"), Modifier.weight(1f))
@@ -408,6 +435,11 @@ internal fun MapCard(car: Car, speed: Double?, modifier: Modifier, hidden: Set<S
     val aaServiceReady by c.media.aaServiceReady.collectAsState()
     val aaProjectionError by c.media.aaProjectionError.collectAsState()
     val aaVideoFocus by c.media.aaVideoFocus.collectAsState()
+    val cp by c.media.carPlayConnected.collectAsState()
+    val cpServiceReady by c.media.cpServiceReady.collectAsState()
+    val cpProjectionError by c.media.cpProjectionError.collectAsState()
+    val cpVideoFocus by c.media.cpVideoFocus.collectAsState()
+    val cpNavInfo by c.media.cpNavInfo.collectAsState()
     val editing by HomeEdit.editing.collectAsState()
     val overlayOpen by HomeEdit.overlayOpen.collectAsState()
     val nav = c.nav
@@ -417,6 +449,10 @@ internal fun MapCard(car: Car, speed: Double?, modifier: Modifier, hidden: Set<S
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
     }
     var lastResumedAt by remember { androidx.compose.runtime.mutableLongStateOf(0L) }
+    fun detachAllProjectionSurfaces() {
+        c.media.detachProjectionSurface()
+        c.media.detachCarPlaySurface()
+    }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
@@ -426,7 +462,7 @@ internal fun MapCard(car: Car, speed: Double?, modifier: Modifier, hidden: Set<S
                 }
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
                     isResumed = false
-                    c.media.detachProjectionSurface()
+                    detachAllProjectionSurfaces()
                 }
                 else -> Unit
             }
@@ -434,81 +470,117 @@ internal fun MapCard(car: Car, speed: Double?, modifier: Modifier, hidden: Set<S
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            c.media.detachProjectionSurface()
+            detachAllProjectionSurfaces()
         }
     }
 
+    val useCarPlay = !aa && cp
+    val projConnected = aa || cp
+    val projLabel = if (useCarPlay) "CarPlay" else "Android Auto"
+    val projShort = if (useCarPlay) "CP" else "AA"
     val aaNavActive = aa && (aaNavApp || aaNavStatus == 1 || aaNavStatus == 3 || aaNavInfo != null)
     val mapSource = c.prefs.mapSource
     val aaProjectionMode = c.prefs.aaProjectionMode
-    val aaMapWanted = when (mapSource) {
+    val aaProjectionScale = c.prefs.aaProjectionScale
+    val projMapWanted = when (mapSource) {
         "osm" -> false
-        "androidauto" -> aa
-        else -> aaNavActive
+        "androidauto" -> projConnected
+        else -> if (useCarPlay) cp else aaNavActive
     }
+    val projServiceReady = if (useCarPlay) cpServiceReady else aaServiceReady
+    val projError = if (useCarPlay) cpProjectionError else aaProjectionError
+    val projVideoFocus = if (useCarPlay) cpVideoFocus else aaVideoFocus
+    val projNavInfo = if (useCarPlay) cpNavInfo else aaNavInfo
+    val projNavStatus = if (useCarPlay) (if (cpNavInfo != null) 1 else 0) else aaNavStatus
     val useCluster = aaProjectionMode == "cluster"
+    val fitInside = resolveAaFitInside(aaProjectionScale, useCluster)
     val wantVideoSurface = isResumed &&
-        aaMapWanted &&
+        projMapWanted &&
         aaProjectionMode != "tbt" &&
-        aaServiceReady &&
-        aaProjectionError == null &&
+        projServiceReady &&
+        projError == null &&
         !editing &&
         !overlayOpen
 
-    LaunchedEffect(wantVideoSurface) {
+    LaunchedEffect(wantVideoSurface, useCarPlay) {
         if (!wantVideoSurface) {
+            detachAllProjectionSurfaces()
+        } else if (useCarPlay) {
             c.media.detachProjectionSurface()
+        } else {
+            c.media.detachCarPlaySurface()
         }
     }
 
     fun open(split: Boolean, bydType: Int = NavLauncher.BYD_MAP) {
-        val preferAa = aa && mapSource != "osm"
-        if (preferAa) {
-            // Release our widget Surface synchronously so full-screen AapActivity can reclaim the video stream.
-            c.media.detachProjectionSurface()
+        val preferProj = projConnected && mapSource != "osm"
+        if (preferProj) {
+            // Release our widget Surface synchronously so full-screen AapActivity / CarPlayDisplayActivity can reclaim the video stream.
+            detachAllProjectionSurfaces()
         }
         // BYD replaced Android's split screen with its own (TsSplitPolicy); apps can't start it and Navigation is
         // non-resizable, so "split" opens the map full screen and points at the dock's split button, which then
         // offers SharkOS-CE for the other half (checked on the car 2026-11-07).
-        val ok = if (preferAa) nav.openAndroidAuto() else nav.openBydNav(bydType)
+        val ok = when {
+            preferProj && useCarPlay -> nav.openCarPlay()
+            preferProj -> nav.openAndroidAuto()
+            else -> nav.openBydNav(bydType)
+        }
         if (!ok) {
-            Toast.makeText(ctx, if (preferAa) "Couldn't open Android Auto" else "Couldn't open BYD Navigation", Toast.LENGTH_SHORT).show()
+            Toast.makeText(ctx, if (preferProj) "Couldn't open $projLabel" else "Couldn't open BYD Navigation", Toast.LENGTH_SHORT).show()
             nav.openNavApp()
         } else if (split) {
             Toast.makeText(ctx, "Tap the split-screen button in the dock (two rectangles), then pick SharkOS-CE", Toast.LENGTH_LONG).show()
         }
     }
 
-    val showSpeedo = "speedo" !in hidden && wantVideoSurface && (aaNavActive || useCluster)
+    val showSpeedo = "speedo" !in hidden && wantVideoSurface && (aaNavActive || useCarPlay || useCluster)
     val tsrLimit = car.n("vehicle.speedLimitKmh")?.roundToInt()?.takeIf { it in 10..200 }
 
     DCard(modifier, padding = 0.dp, spacing = 0.dp) {
         Box(Modifier.weight(1f).fillMaxWidth().clipToBounds().background(C.P.mapGround)) {
             if (wantVideoSurface) {
-                AaVideoSurface(
-                    modifier = Modifier.fillMaxSize(),
-                    useCluster = useCluster,
-                    isResumed = isResumed,
-                    lastResumedAt = lastResumedAt,
-                    videoFocus = aaVideoFocus,
-                    onAttach = { surface, w, h, cluster, force ->
-                        c.media.attachProjectionSurface(surface, w, h, useCluster = cluster, requestNaviUi = false, force = force)
-                    },
-                    onDetach = { surface -> c.media.detachProjectionSurface(surface) },
-                    onTouch = { ev, w, h -> c.media.sendProjectionTouch(ev, w, h) },
-                    onTapCluster = { open(split = false) },
-                )
+                androidx.compose.runtime.key(useCarPlay) {
+                    AaVideoSurface(
+                        modifier = Modifier.fillMaxSize(),
+                        useCluster = useCluster,
+                        fitInside = fitInside,
+                        isResumed = isResumed,
+                        lastResumedAt = lastResumedAt,
+                        videoFocus = projVideoFocus,
+                        isMoving = (speed ?: 0.0) > 2.0,
+                        navPulse = projNavInfo?.hashCode() ?: projNavStatus,
+                        onAttach = { surface, w, h, cluster, force ->
+                            if (useCarPlay) {
+                                c.media.attachCarPlaySurface(surface, w, h, useCluster = cluster, force = force)
+                            } else {
+                                c.media.attachProjectionSurface(surface, w, h, useCluster = cluster, requestNaviUi = false, force = force)
+                            }
+                        },
+                        onDetach = { surface ->
+                            if (useCarPlay) c.media.detachCarPlaySurface(surface) else c.media.detachProjectionSurface(surface)
+                        },
+                        onTouch = { ev, w, h ->
+                            if (useCarPlay) {
+                                c.media.sendCarPlayTouch(ev, w, h, fitInside = fitInside)
+                            } else {
+                                c.media.sendProjectionTouch(ev, w, h, fitInside = fitInside)
+                            }
+                        },
+                        onTapCluster = { open(split = false) },
+                    )
+                }
             } else {
                 com.sharkhome.launcher.ui.components.VectorMap(Modifier.fillMaxSize(), zoom = 14.0)
                 Box(Modifier.fillMaxSize().clickable { open(split = false) })
-                if (aa && (aaMapWanted || aaNavInfo != null)) {
+                if (projConnected && (projMapWanted || projNavInfo != null)) {
                     AaTurnByTurnOverlay(
-                        info = aaNavInfo,
-                        status = aaNavStatus,
+                        info = projNavInfo,
+                        status = projNavStatus,
                         fallbackReason = when {
                             aaProjectionMode == "tbt" -> null
-                            aaProjectionError != null -> "AA video unavailable ($aaProjectionError)"
-                            !aaServiceReady -> "AA video service connecting…"
+                            projError != null -> "$projShort video unavailable ($projError)"
+                            !projServiceReady -> "$projShort video service connecting…"
                             else -> null
                         },
                         modifier = Modifier
@@ -530,13 +602,13 @@ internal fun MapCard(car: Car, speed: Double?, modifier: Modifier, hidden: Set<S
                 Modifier.align(Alignment.TopEnd).padding(12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (aa) {
+                if (projConnected) {
                     Row(
                         Modifier.clip(Radius4).background(C.SurfacePanel.copy(alpha = 0.88f))
                             .clickable {
                                 c.media.clearProjectionError()
                                 c.prefs.mapSource = when {
-                                    aaMapWanted -> "osm"
+                                    projMapWanted -> "osm"
                                     mapSource == "osm" -> "auto"
                                     else -> "androidauto"
                                 }
@@ -545,13 +617,13 @@ internal fun MapCard(car: Car, speed: Double?, modifier: Modifier, hidden: Set<S
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Box(Modifier.size(8.dp).clip(CircleShape).background(if (aaMapWanted) C.Ok else C.InkMuted))
+                        Box(Modifier.size(8.dp).clip(CircleShape).background(if (projMapWanted) C.Ok else C.InkMuted))
                         T(
                             when {
-                                !aaMapWanted -> "Local Map"
-                                wantVideoSurface && useCluster -> "AA Map"
-                                wantVideoSurface -> "AA Live"
-                                else -> "AA TBT"
+                                !projMapWanted -> "Local Map"
+                                wantVideoSurface && useCluster -> "$projShort Map"
+                                wantVideoSurface -> "$projShort Live"
+                                else -> "$projShort TBT"
                             },
                             13,
                             FontWeight.Medium,
@@ -565,8 +637,8 @@ internal fun MapCard(car: Car, speed: Double?, modifier: Modifier, hidden: Set<S
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    if (!aa) Box(Modifier.size(8.dp).clip(CircleShape).background(LocalAccent.current))
-                    T(if (aa && mapSource != "osm") "Full" else "BYD Navigation", 14, FontWeight.Medium)
+                    if (!projConnected) Box(Modifier.size(8.dp).clip(CircleShape).background(LocalAccent.current))
+                    T(if (projConnected && mapSource != "osm") "Full" else "BYD Navigation", 14, FontWeight.Medium)
                 }
                 Row(
                     Modifier.clip(Radius4).background(C.SurfacePanel.copy(alpha = 0.88f))
@@ -583,15 +655,15 @@ internal fun MapCard(car: Car, speed: Double?, modifier: Modifier, hidden: Set<S
         if ("search" !in hidden) Hairline()
         if ("search" !in hidden) {
             val navBarText = when {
-                aaMapWanted && aaNavInfo != null -> {
+                projMapWanted && projNavInfo != null -> {
                     val main = listOfNotNull(
-                        aaNavInfo?.nextRoad?.takeIf { it.isNotEmpty() },
-                        aaNavInfo?.distanceText?.takeIf { it.isNotEmpty() },
-                        aaNavInfo?.etaText?.takeIf { it.isNotEmpty() },
+                        projNavInfo.nextRoad.takeIf { it.isNotEmpty() },
+                        projNavInfo.distanceText.takeIf { it.isNotEmpty() },
+                        projNavInfo.etaText.takeIf { it.isNotEmpty() },
                     ).joinToString(" · ")
-                    main.ifEmpty { aaNavInfo?.destination?.ifEmpty { "Android Auto navigation" } ?: "Android Auto navigation" }
+                    main.ifEmpty { projNavInfo.destination.ifEmpty { "$projLabel navigation" } }
                 }
-                aa && mapSource != "osm" -> "Open Android Auto"
+                projConnected && mapSource != "osm" -> "Open $projLabel"
                 else -> "Navigate"
             }
             Row(
@@ -600,12 +672,12 @@ internal fun MapCard(car: Car, speed: Double?, modifier: Modifier, hidden: Set<S
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 DsIcon(Ic.Search, C.InkMuted, 24.dp)
-                T(navBarText, 18, FontWeight.Medium, if (aaMapWanted && aaNavInfo != null) C.Ink else C.InkMuted, spacing = -0.01f)
+                T(navBarText, 18, FontWeight.Medium, if (projMapWanted && projNavInfo != null) C.Ink else C.InkMuted, spacing = -0.01f)
             }
         }
         if ("places" !in hidden) Hairline()
         if ("places" !in hidden) Row(Modifier.fillMaxWidth().height(64.dp)) {
-            val sub = if (aa && mapSource != "osm") "via Android Auto" else "Saved in BYD Navigation"
+            val sub = if (projConnected && mapSource != "osm") "via $projLabel" else "Saved in BYD Navigation"
             PlaceCell(Ic.Home, "Home", sub, Modifier.weight(1f)) { open(split = false, bydType = NavLauncher.BYD_HOME) }
             VHairline()
             PlaceCell(Ic.Work, "Work", sub, Modifier.weight(1f)) { open(split = false, bydType = NavLauncher.BYD_WORK) }
@@ -688,73 +760,143 @@ internal fun WazeSpeedo(
     }
 }
 
-private fun applyAaVideoTransform(view: TextureView, width: Int, height: Int, useCluster: Boolean) {
+internal fun resolveAaFitInside(scaleMode: String, useCluster: Boolean): Boolean = when (scaleMode) {
+    "fit" -> true
+    "fill" -> false
+    else -> !useCluster // "auto": Fill (crop) for Map Only cluster, Fit (whole screen) for Full AA Screen
+}
+
+private fun applyAaVideoTransform(view: TextureView, width: Int, height: Int, useCluster: Boolean, fitInside: Boolean) {
     if (width <= 0 || height <= 0) return
     val vw = width.toFloat()
     val vh = height.toFloat()
     val videoW = 1920f
     val videoH = 1080f
+    val viewAspect = vw / vh
+    val videoAspect = videoW / videoH
     val matrix = Matrix()
-    if (useCluster) {
-        // AA's cluster stream embeds 180px black margins above and below the 1920x720 active map band.
-        // Scale vertically by 1080/720 (1.5x) to eliminate top/bottom black bars, and crop the outer horizontal
-        // padding while preserving both the vehicle cursor and Google Maps/Waze turn card.
-        val sy = videoH / 720f
-        val uniformSx = (videoW / 720f) * (vh / vw)
-        val sx = uniformSx.coerceIn(1.0f, 1.32f)
-        matrix.setScale(sx, sy, vw * 0.62f, vh * 0.5f)
-    } else {
-        // Full AA stream (1920x1080): center-crop to match MediaCodec SCALE_TO_FIT_WITH_CROPPING.
-        val viewAspect = vw / vh
-        val videoAspect = videoW / videoH
-        val (sx, sy) = if (viewAspect < videoAspect) {
-            (videoAspect / viewAspect) to 1f
+    val (sx, sy) = if (useCluster) {
+        // AA's cluster stream is 1920x1080 with a centered 1920x720 active map band (180px black margins top/bottom).
+        val activeAspect = videoW / 720f
+        if (fitInside) {
+            if (viewAspect < activeAspect) {
+                1f to (viewAspect / videoAspect)
+            } else {
+                (activeAspect / viewAspect) to (videoH / 720f)
+            }
         } else {
-            1f to (viewAspect / videoAspect)
+            if (viewAspect < activeAspect) {
+                (activeAspect / viewAspect) to (videoH / 720f)
+            } else {
+                1f to (viewAspect / videoAspect)
+            }
         }
-        matrix.setScale(sx, sy, vw * 0.5f, vh * 0.5f)
+    } else {
+        // Full AA stream (1920x1080): true 1:1 Fit (letterbox/pillarbox) or Fill (center-crop).
+        if (fitInside) {
+            if (viewAspect < videoAspect) {
+                1f to (viewAspect / videoAspect)
+            } else {
+                (videoAspect / viewAspect) to 1f
+            }
+        } else {
+            if (viewAspect < videoAspect) {
+                (videoAspect / viewAspect) to 1f
+            } else {
+                1f to (viewAspect / videoAspect)
+            }
+        }
     }
+    matrix.setScale(sx, sy, vw * 0.5f, vh * 0.5f)
     view.setTransform(matrix)
+    view.invalidate()
 }
 
 @Composable
 private fun AaVideoSurface(
     modifier: Modifier,
     useCluster: Boolean,
+    fitInside: Boolean,
     isResumed: Boolean,
     lastResumedAt: Long,
     videoFocus: Int,
+    isMoving: Boolean,
+    navPulse: Int,
     onAttach: (Surface, Int, Int, Boolean, Boolean) -> Boolean,
     onDetach: (Surface?) -> Unit,
     onTouch: (MotionEvent, Int, Int) -> Unit,
     onTapCluster: () -> Unit,
 ) {
     val currentUseCluster by rememberUpdatedState(useCluster)
+    val currentFitInside by rememberUpdatedState(fitInside)
     val currentIsResumed by rememberUpdatedState(isResumed)
+    val currentIsMoving by rememberUpdatedState(isMoving)
     val currentOnAttach by rememberUpdatedState(onAttach)
     val currentOnDetach by rememberUpdatedState(onDetach)
     val currentOnTouch by rememberUpdatedState(onTouch)
     val currentOnTapCluster by rememberUpdatedState(onTapCluster)
 
     var textureViewRef by remember { mutableStateOf<TextureView?>(null) }
+    var surfaceTextureRef by remember { mutableStateOf<SurfaceTexture?>(null) }
     var activeSurface by remember { mutableStateOf<Surface?>(null) }
     var surfaceSize by remember { mutableStateOf(0 to 0) }
     var focusRecoveryUsed by remember(lastResumedAt) { mutableStateOf(false) }
 
-    LaunchedEffect(isResumed, useCluster, activeSurface, surfaceSize) {
+    // Frame-stall tracking (updated directly from TextureView.onSurfaceTextureUpdated without recomposing).
+    val frameState = remember {
+        object {
+            @Volatile var attachedAt = 0L
+            @Volatile var lastFrameAt = 0L
+            @Volatile var frameCount = 0
+            @Volatile var lastRecoveryAt = 0L
+            @Volatile var stallRetries = 0
+            @Volatile var lastNavPulseAt = 0L
+        }
+    }
+
+    LaunchedEffect(navPulse) {
+        if (navPulse != 0) {
+            frameState.lastNavPulseAt = android.os.SystemClock.elapsedRealtime()
+        }
+    }
+
+    fun reattachFresh(reason: String) {
+        val tv = textureViewRef ?: return
+        val st = surfaceTextureRef ?: return
+        val (w, h) = surfaceSize
+        if (!currentIsResumed || !tv.isAvailable || w <= 0 || h <= 0) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        android.util.Log.e("SharkMedia", "AA reattach ($reason): cluster=$currentUseCluster ${w}x$h frames=${frameState.frameCount}")
+        val old = activeSurface
+        currentOnDetach(old)
+        old?.release()
+        val fresh = Surface(st)
+        activeSurface = fresh
+        frameState.attachedAt = now
+        frameState.lastRecoveryAt = now
+        frameState.frameCount = 0
+        frameState.stallRetries++
+        applyAaVideoTransform(tv, w, h, currentUseCluster, currentFitInside)
+        currentOnAttach(fresh, w, h, currentUseCluster, true)
+    }
+
+    LaunchedEffect(isResumed, useCluster, fitInside, activeSurface, surfaceSize) {
         val tv = textureViewRef
         val s = activeSurface
         val (w, h) = surfaceSize
         if (tv != null && w > 0 && h > 0) {
-            applyAaVideoTransform(tv, w, h, useCluster)
+            applyAaVideoTransform(tv, w, h, useCluster, fitInside)
         }
         if (isResumed && s != null && s.isValid && w > 0 && h > 0) {
+            if (frameState.attachedAt == 0L) {
+                frameState.attachedAt = android.os.SystemClock.elapsedRealtime()
+            }
             currentOnAttach(s, w, h, useCluster, false)
         }
     }
 
     // Returning from AapActivity: AapActivity.onStop() -> hideSurface() can call setSurface(null, 0, 0)
-    // ~200-400ms after MainActivity.onResume() attached our widget Surface. Recover once if focus drops right after resume.
+    // ~200-400ms after MainActivity.onResume() attached our widget Surface. Recover cleanly if focus drops right after resume.
     LaunchedEffect(isResumed, lastResumedAt, videoFocus, useCluster, activeSurface, surfaceSize) {
         val s = activeSurface
         val (w, h) = surfaceSize
@@ -762,10 +904,32 @@ private fun AaVideoSurface(
             val sinceResume = android.os.SystemClock.elapsedRealtime() - lastResumedAt
             if (lastResumedAt > 0L && sinceResume < 3000L) {
                 delay(150L)
-                if (currentIsResumed && s.isValid) {
+                if (currentIsResumed && activeSurface?.isValid == true) {
                     focusRecoveryUsed = true
-                    currentOnAttach(s, w, h, false, true)
+                    reattachFresh("focus-drop")
                 }
+            }
+        }
+    }
+
+    // Frame-stall watchdog for both cluster and main AA streams:
+    // recovers if initial frames never arrive (e.g. AapActivity.onStop race), or if frames stop while driving / navigating.
+    LaunchedEffect(isResumed, useCluster, activeSurface, surfaceSize) {
+        val (w, h) = surfaceSize
+        if (!isResumed || activeSurface == null || w <= 0 || h <= 0) return@LaunchedEffect
+        while (true) {
+            delay(1000L)
+            if (!currentIsResumed) break
+            val now = android.os.SystemClock.elapsedRealtime()
+            val sinceAttach = if (frameState.attachedAt > 0L) now - frameState.attachedAt else 0L
+            val sinceRecovery = now - frameState.lastRecoveryAt
+            val initialStall = frameState.frameCount == 0 && sinceAttach >= 1500L && frameState.stallRetries < 2 && sinceRecovery >= 1500L
+            val drivingStall = currentIsMoving && frameState.lastFrameAt > 0L && (now - frameState.lastFrameAt) >= 4000L && sinceRecovery >= 6000L && frameState.stallRetries < 3
+            val navStall = frameState.lastNavPulseAt > frameState.lastFrameAt && (now - frameState.lastNavPulseAt) >= 3000L && sinceRecovery >= 6000L && frameState.stallRetries < 3
+            when {
+                initialStall -> reattachFresh("no-initial-frame")
+                drivingStall -> reattachFresh("driving-stall")
+                navStall -> reattachFresh("nav-stall")
             }
         }
     }
@@ -775,6 +939,7 @@ private fun AaVideoSurface(
             val s = activeSurface
             currentOnDetach(s)
             activeSurface = null
+            surfaceTextureRef = null
             s?.release()
         }
     }
@@ -789,19 +954,25 @@ private fun AaVideoSurface(
                 isOpaque = true
                 surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                     override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                        surfaceTextureRef = st
                         val s = Surface(st)
                         activeSurface?.release()
                         activeSurface = s
                         surfaceSize = width to height
-                        applyAaVideoTransform(this@apply, width, height, currentUseCluster)
+                        frameState.attachedAt = android.os.SystemClock.elapsedRealtime()
+                        frameState.lastFrameAt = 0L
+                        frameState.frameCount = 0
+                        frameState.stallRetries = 0
+                        applyAaVideoTransform(this@apply, width, height, currentUseCluster, currentFitInside)
                         if (currentIsResumed && width > 0 && height > 0) {
                             currentOnAttach(s, width, height, currentUseCluster, false)
                         }
                     }
 
                     override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
+                        surfaceTextureRef = st
                         surfaceSize = width to height
-                        applyAaVideoTransform(this@apply, width, height, currentUseCluster)
+                        applyAaVideoTransform(this@apply, width, height, currentUseCluster, currentFitInside)
                         val s = activeSurface
                         if (currentIsResumed && s != null && s.isValid && width > 0 && height > 0) {
                             currentOnAttach(s, width, height, currentUseCluster, false)
@@ -814,11 +985,18 @@ private fun AaVideoSurface(
                         if (activeSurface === s) {
                             activeSurface = null
                         }
+                        if (surfaceTextureRef === st) {
+                            surfaceTextureRef = null
+                        }
                         s?.release()
                         return true
                     }
 
-                    override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+                    override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
+                        frameState.lastFrameAt = android.os.SystemClock.elapsedRealtime()
+                        frameState.frameCount++
+                        frameState.stallRetries = 0
+                    }
                 }
                 setOnTouchListener { v, event ->
                     if (currentUseCluster) {
@@ -1108,23 +1286,38 @@ internal fun SeatControl(car: Car, who: String, modifier: Modifier) {
 private fun SeatButton(icon: Ic, desc: String, level: String, modifier: Modifier, who: String, onClick: () -> Unit) {
     val on = level != "off"
     val lit = when (level) { "low" -> 1; "high" -> 2; else -> 0 }
-    val fg = if (on) C.OnAccent else C.InkSecondary
-    Column(
+    val isHeat = icon == Ic.SeatHeat
+    // Heat lights up amber and ventilation blue, so the two read apart at a glance (they used to share the accent colour).
+    val tone = if (isHeat) C.Warn else C.Link
+    val fill = if (on) tone else C.P.btnLightest
+    val fg = if (!on) C.InkSecondary else if (tone.luminance() > 0.4f) Color(0xFF111111) else Color.White
+    androidx.compose.foundation.layout.BoxWithConstraints(
         modifier
             .fillMaxHeight()
             .clip(Radius4)
-            .background(if (on) LocalAccent.current else C.P.btnLightest)
-            .border(1.dp, if (on) LocalAccent.current else C.Line, Radius4)
+            .background(fill)
+            .border(1.dp, if (on) tone else C.Line, Radius4)
             .clickable(onClickLabel = desc, onClick = onClick),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically),
     ) {
-        DsIcon(icon, fg, 28.dp)
-        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            repeat(2) { i -> Box(Modifier.size(width = 14.dp, height = 3.dp).clip(Radius4).background(if (i < lit) fg else fg.copy(alpha = 0.25f))) }
+        // A short button has room for one line of text, not two: "Heat · Passenger".
+        val short = maxHeight < 92.dp
+        Column(
+            Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(if (short) 3.dp else 5.dp, Alignment.CenterVertically),
+        ) {
+            DsIcon(icon, if (on) fg else tone, if (short) 24.dp else 28.dp)
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                repeat(2) { i -> Box(Modifier.size(width = 14.dp, height = 3.dp).clip(Radius4).background(if (i < lit) fg else fg.copy(alpha = 0.25f))) }
+            }
+            val kind = if (isHeat) "Heat" else "Vent"
+            if (short) {
+                T("$kind · $who", 13, if (on) FontWeight.Medium else FontWeight.Normal, color = fg)
+            } else {
+                T(kind, 14, if (on) FontWeight.Medium else FontWeight.Normal, color = fg)
+                T(who, 14, color = fg.copy(alpha = 0.7f))
+            }
         }
-        T(if (icon == Ic.SeatHeat) "Heat" else "Vent", 14, if (on) FontWeight.Medium else FontWeight.Normal, color = fg)
-        T(who, 14, color = fg.copy(alpha = 0.7f))
     }
 }
 
@@ -1152,19 +1345,25 @@ internal fun ShortcutRow(
     val showApps = "apps" !in hidden
     val showPages = "pages" !in hidden
     val allFavs = if (showApps) c.apps.dock(all, c.prefs.dock) else emptyList()
-    val items = if (!showPages) emptyList() else listOf(
-        Triple("Controls", Ic.Sliders) { onNavigate(Screen.QUICK_SETTINGS) },
-        Triple("Drive", Ic.OffRoad) { onNavigate(Screen.OFFROAD) },
-        Triple("Gauges", Ic.Gauges) { onNavigate(Screen.GAUGES) },
-        Triple("Car", Ic.Vehicle) { onNavigate(Screen.VEHICLE) },
-        Triple("Apps", Ic.Apps) { onNavigate(Screen.APPS) },
-    )
+    val items = if (!showPages) emptyList() else buildList {
+        add(Triple("Controls", Ic.Sliders) { onNavigate(Screen.QUICK_SETTINGS) })
+        add(Triple("Drive", Ic.OffRoad) { onNavigate(Screen.OFFROAD) })
+        add(Triple("Gauges", Ic.Gauges) { onNavigate(Screen.GAUGES) })
+        add(Triple("Car", Ic.Vehicle) { onNavigate(Screen.VEHICLE) })
+        add(Triple("Apps", Ic.Apps) { onNavigate(Screen.APPS) })
+        if (c.prefs.haConfigured) {
+            add(Triple("HA", Ic.HomeAssistant) { onNavigate(Screen.HA_TAB) })
+        }
+    }
 
     if ((spec?.h ?: 1) <= 1) {
         Box(modifier, contentAlignment = Alignment.Center) {
             BoxWithConstraints(
                 Modifier.fillMaxWidth().height(104.dp).clip(Radius4).background(C.SurfaceCard).padding(horizontal = 12.dp),
             ) {
+                // The dock's labels stay the same on-screen size whatever the Font size setting is (see the label below), so the
+                // page shortcuts keep the same width and every favourite app, Android Auto and CarPlay included, stays on the dock.
+                val fs = LocalDensity.current.fontScale.coerceAtLeast(1f)
                 val pagesWidth = if (showPages) 307.dp else 0.dp
                 val maxAppSlots = ((maxWidth - pagesWidth) / 62.dp).toInt().coerceAtLeast(if (showApps) 1 else 0)
                 val favs = allFavs.take(maxAppSlots)
@@ -1199,7 +1398,8 @@ internal fun ShortcutRow(
                             verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
                         ) {
                             DsIcon(icon, C.InkSecondary, 30.dp)
-                            T(label, 15, color = C.InkSecondary)
+                            // 15 sp x font scale / font scale = 15 sp on screen at every Font size.
+                            T(label, (15f / fs).roundToInt().coerceAtLeast(10), color = C.InkSecondary)
                         }
                     }
                 }
@@ -1353,7 +1553,7 @@ internal fun MediaCard(modifier: Modifier, hidden: Set<String> = emptySet()) {
                     SOURCES[i].first == "CarPlay" -> c.apps.launchPackage("com.ts.carplay.app")
                     else -> Toast.makeText(ctx, "${SOURCES[i].first}: no matching app on this head unit", Toast.LENGTH_SHORT).show()
                 }
-            }, textSize = 16, height = 60.dp)
+            }, textSize = 16, height = 60.dp, weights = listOf(1.1f, 0.85f, 0.7f, 0.95f, 1.4f))
         }
 
         // BYD's Dynaudio sound settings, read from the car. Apps can't change them (see AudioRepository), so the

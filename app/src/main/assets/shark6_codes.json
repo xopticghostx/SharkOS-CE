@@ -123,7 +123,7 @@
       ]
     },
     "motor.rearTorque": {
-      "_note": "cloud.getDriverMotorTorque(2). Read 0 stopped (unlike front = 5000). RAW, unverified.",
+      "_note": "cloud.getDriverMotorTorque(2). Read raw 0 stopped (unlike front = 5000) and sat at 0 for a whole drive (29 Nov 2026), so raw 0 = NO SIGNAL (OffRoadScreen.torque() shows 'No signal' / 'Spinning' from rpm). Encoding when it does report is unknown; drive logs 'SharkCar TRACTION' lines will show it.",
       "read": [
         {
           "caradapter": "cloud",
@@ -277,7 +277,7 @@
       ]
     },
     "drive.mode": {
-      "_note": "setting.getDriveMode: 0 Eco, 1 Normal, 2 Sport (1 read in Normal). READ ONLY: this firmware has no setDriveMode (checked 14 Nov), so the write entry never works and the app only shows it.",
+      "_note": "setting.getDriveMode: 1 = Normal, 2 = Eco VERIFIED 4 Dec 2026 evening (owner switched modes: Normal read 1, Eco read 2; an earlier read of 2 was taken while in Eco). Sport 3 NOT verified. READ ONLY: this firmware has no setDriveMode (checked 14 Nov).",
       "read": [
         {
           "caradapter": "setting",
@@ -295,9 +295,9 @@
         }
       ],
       "labels": {
-        "Eco": 0,
         "Normal": 1,
-        "Sport": 2
+        "Eco": 2,
+        "Sport": 3
       }
     },
     "drive.regenLevel": {
@@ -459,7 +459,7 @@
       }
     },
     "chassis.stability": {
-      "_note": "Stability control (ESC). SAFETY SYSTEM. Read: assist.getElecCarBodyStablySysState 0 = ON, 1 = OFF. Write (owner-authorised 14 Nov 2026, Drive tab only): assist.setElecCarBodyStablySysState(1) = turn OFF, (2) = turn ON; this is exactly what BYD's own quick-settings EspOff tile sends (found in BydCarSystemUI). Written from the Drive tab (one tap) or by Startup Memory when the user ticks Remember on it. No speed limit or blocklist (owner's decision, GitHub #7, 20 Nov 2026).",
+      "_note": "Stability control (ESC). SAFETY SYSTEM. Read: assist.getElecCarBodyStablySysState 0 = ON, 1 = OFF. Write (owner-authorised 14 Nov 2026, Drive tab only): assist.setElecCarBodyStablySysState(1) = turn OFF, (2) = turn ON; this is exactly what BYD's own quick-settings EspOff tile sends (found in BydCarSystemUI). Written from the Drive tab or the Quick controls ESC tile/card (one tap). Since v0.6.795 Startup Memory no longer restores it (any saved entry is removed). No speed limit or blocklist (owner's decision, GitHub #7, 20 Nov 2026).",
       "read": [
         {
           "caradapter": "assist",
@@ -2090,6 +2090,23 @@
         }
       ]
     },
+    "vehicle.powerLevel": {
+      "_note": "READ ONLY probe (24 Nov 2026). BYDAutoBodyworkDevice.getPowerLevel / BYDAutoPowerDevice.getPowerLevel are called by BYD's SystemUI CarControllerImpl and BydAVM. Read 2 on 24 Nov 2026 (parked in P, screen on). Encoding NOT verified for other states; DashCam only acts on a DROP to <= 1 since recording started (car-off fallback), never on an absolute value.",
+      "read": [
+        {
+          "bydauto": "bodywork.BYDAutoBodyworkDevice",
+          "methods": [
+            "getPowerLevel"
+          ]
+        },
+        {
+          "bydauto": "power.BYDAutoPowerDevice",
+          "methods": [
+            "getPowerLevel"
+          ]
+        }
+      ]
+    },
     "vehicle.gear": {
       "read": [
         {
@@ -2824,7 +2841,7 @@
       }
     },
     "advanced.dashMap": {
-      "_note": "BydCarSettings InstrumentFragment adds +1 to button index: 1 = Simple, 2 = Full screen via BYDAutoInstrumentDevice.setInsNaviDisplayMode (requires BYDAUTO_INSTRUMENT_SET).",
+      "_note": "BYD Settings › Vehicle › Instrument › Instrument Navigation Display (OFF / Simple / Full). Read 4 = Full on the car (5 Dec 2026); Settings.Global moet_extension_navi_display_mode mirrors it (1 when OFF, 4 when Full). Writing Settings.Global cluster_view 1 turned it OFF, 4 did not bring it back. Older note: InstrumentFragment index + 1.",
       "read": [
         {
           "bydauto": "instrument.BYDAutoInstrumentDevice",
@@ -3006,13 +3023,33 @@
       ]
     },
     "body.locked": {
-      "_note": "BYD's own screen said Unlocked while this read 1, so 1 = unlocked. Locked = 2 is assumed.",
+      "_note": "VERIFIED ON THE CAR 2026-11-22: 1 = unlocked, 2 = locked. Read via caradapter.body.getDoorLockStatusRightFront; write via bydauto.bodywork.BYDAutoBodyworkDevice.setAllDoorsLock[2.0] -> 0 (read back 2.0 locked, confirmed=true) and [1.0] -> 0 (read back 1.0 unlocked, confirmed=true).",
       "read": [
         {
           "caradapter": "body",
           "methods": [
             "getDoorLockStatusRightFront",
             "getDoorLockStatusLeftRear"
+          ]
+        }
+      ],
+      "write": [
+        {
+          "bydauto": "bodywork.BYDAutoBodyworkDevice",
+          "methods": [
+            "setAllDoorsLock"
+          ]
+        },
+        {
+          "caradapter": "body",
+          "methods": [
+            "setAllDoorsLock"
+          ]
+        },
+        {
+          "caradapter": "cabin",
+          "methods": [
+            "setAllDoorsLock"
           ]
         }
       ],
@@ -3638,10 +3675,11 @@
       ]
     },
     "window.ctl.frontLeft": {
-      "_note": "WRITE ONLY (no read; use window.frontLeft for the open %). BYD's own voice assistant moves windows with BYDAutoBodyworkDevice.setWindowControlState(int[4]) (read from its APK 21 Nov 2026). Array index 0 = front left, 1 = front right, 2 = rear left, 3 = rear right; value 0 = leave alone, 1 = open, 2 = close. VERIFIED ON THE CAR 21 Nov 2026 on index 0: [1,0,0,0] opened it, [2,0,0,0] closed it (open % read 9, 88, 97 as it travelled). Windows are slow, so the generic confirm reports 'not reported yet'. Refused by the car while the window/child lock is on. Codes 4 (half) and 5 (small gap) exist but are unconfirmed.",
+      "_note": "WRITE ONLY (no read; use window.frontLeft for the open %). BYD's own voice assistant moves windows with BYDAutoBodyworkDevice.setWindowControlState(int[4]) (read from its APK 21 Nov 2026). Array index 0 = front left, 1 = front right, 2 = rear left, 3 = rear right; value 0 = leave alone, 1 = open, 2 = close, 5 = small gap (vent/crack). VERIFIED ON THE CAR 21 Nov 2026 on index 0: [1,0,0,0] opened it, [2,0,0,0] closed it (open % read 9, 88, 97 as it travelled). Windows are slow, so the generic confirm reports 'not reported yet'. Refused by the car while the window/child lock is on. Code 5 (vent / small gap) is decoded from BydVoice.apk and NOT VERIFIED ON THE CAR.",
       "labels": {
         "open": 1,
-        "closed": 2
+        "closed": 2,
+        "vent": 5
       },
       "writeLabels": {
         "open": [
@@ -3669,6 +3707,22 @@
             "args": [
               [
                 2,
+                0,
+                0,
+                0
+              ]
+            ]
+          }
+        ],
+        "vent": [
+          {
+            "bydauto": "bodywork.BYDAutoBodyworkDevice",
+            "methods": [
+              "setWindowControlState"
+            ],
+            "args": [
+              [
+                5,
                 0,
                 0,
                 0
@@ -3679,10 +3733,11 @@
       }
     },
     "window.ctl.frontRight": {
-      "_note": "WRITE ONLY. Index 1 of setWindowControlState(int[4]) (front right). Same codes as window.ctl.frontLeft; NOT yet tried on the car.",
+      "_note": "WRITE ONLY. Index 1 of setWindowControlState(int[4]) (front right). Same codes as window.ctl.frontLeft (1 = open, 2 = close, 5 = small gap / vent from BydVoice.apk); NOT VERIFIED ON THE CAR.",
       "labels": {
         "open": 1,
-        "closed": 2
+        "closed": 2,
+        "vent": 5
       },
       "writeLabels": {
         "open": [
@@ -3713,6 +3768,196 @@
                 2,
                 0,
                 0
+              ]
+            ]
+          }
+        ],
+        "vent": [
+          {
+            "bydauto": "bodywork.BYDAutoBodyworkDevice",
+            "methods": [
+              "setWindowControlState"
+            ],
+            "args": [
+              [
+                0,
+                5,
+                0,
+                0
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    "window.ctl.rearLeft": {
+      "_note": "WRITE ONLY. Index 2 of setWindowControlState(int[4]) (rear left). Same codes as the front windows (1 = open, 2 = close, 5 = small gap / vent); the index order [front left, front right, rear left, rear right] is assumed from the front pair; NOT VERIFIED ON THE CAR.",
+      "labels": {
+        "open": 1,
+        "closed": 2,
+        "vent": 5
+      },
+      "writeLabels": {
+        "open": [
+          {
+            "bydauto": "bodywork.BYDAutoBodyworkDevice",
+            "methods": [
+              "setWindowControlState"
+            ],
+            "args": [
+              [
+                0,
+                0,
+                1,
+                0
+              ]
+            ]
+          }
+        ],
+        "closed": [
+          {
+            "bydauto": "bodywork.BYDAutoBodyworkDevice",
+            "methods": [
+              "setWindowControlState"
+            ],
+            "args": [
+              [
+                0,
+                0,
+                2,
+                0
+              ]
+            ]
+          }
+        ],
+        "vent": [
+          {
+            "bydauto": "bodywork.BYDAutoBodyworkDevice",
+            "methods": [
+              "setWindowControlState"
+            ],
+            "args": [
+              [
+                0,
+                0,
+                5,
+                0
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    "window.ctl.rearRight": {
+      "_note": "WRITE ONLY. Index 3 of setWindowControlState(int[4]) (rear right). Same codes as the front windows (1 = open, 2 = close, 5 = small gap / vent); the index order [front left, front right, rear left, rear right] is assumed from the front pair; NOT VERIFIED ON THE CAR.",
+      "labels": {
+        "open": 1,
+        "closed": 2,
+        "vent": 5
+      },
+      "writeLabels": {
+        "open": [
+          {
+            "bydauto": "bodywork.BYDAutoBodyworkDevice",
+            "methods": [
+              "setWindowControlState"
+            ],
+            "args": [
+              [
+                0,
+                0,
+                0,
+                1
+              ]
+            ]
+          }
+        ],
+        "closed": [
+          {
+            "bydauto": "bodywork.BYDAutoBodyworkDevice",
+            "methods": [
+              "setWindowControlState"
+            ],
+            "args": [
+              [
+                0,
+                0,
+                0,
+                2
+              ]
+            ]
+          }
+        ],
+        "vent": [
+          {
+            "bydauto": "bodywork.BYDAutoBodyworkDevice",
+            "methods": [
+              "setWindowControlState"
+            ],
+            "args": [
+              [
+                0,
+                0,
+                0,
+                5
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    "window.ctl.all": {
+      "_note": "WRITE ONLY. Moves all four windows together via BYDAutoBodyworkDevice.setWindowControlState(int[4]): [1, 1, 1, 1] = open, [2, 2, 2, 2] = close, [5, 5, 5, 5] = vent/crack. Decoded from BydVoice.apk; NOT VERIFIED ON THE CAR.",
+      "labels": {
+        "open": 1,
+        "closed": 2,
+        "vent": 5
+      },
+      "writeLabels": {
+        "open": [
+          {
+            "bydauto": "bodywork.BYDAutoBodyworkDevice",
+            "methods": [
+              "setWindowControlState"
+            ],
+            "args": [
+              [
+                1,
+                1,
+                1,
+                1
+              ]
+            ]
+          }
+        ],
+        "closed": [
+          {
+            "bydauto": "bodywork.BYDAutoBodyworkDevice",
+            "methods": [
+              "setWindowControlState"
+            ],
+            "args": [
+              [
+                2,
+                2,
+                2,
+                2
+              ]
+            ]
+          }
+        ],
+        "vent": [
+          {
+            "bydauto": "bodywork.BYDAutoBodyworkDevice",
+            "methods": [
+              "setWindowControlState"
+            ],
+            "args": [
+              [
+                5,
+                5,
+                5,
+                5
               ]
             ]
           }
@@ -4269,6 +4514,174 @@
           0
         ]
       }
+    },
+    "camp.drl": {
+      "_note": "VERIFIED ON CAR 5 Dec 2026 (Camp): daytime running lights, light.BYDAutoLightDevice get/setDayTimeLightState. 1 = on, 2 = off; write, read-back and restore confirmed.",
+      "confirmMs": 3000,
+      "read": [
+        {
+          "bydauto": "light.BYDAutoLightDevice",
+          "methods": [
+            "getDayTimeLightState"
+          ]
+        },
+        {
+          "bydauto": "setting.BYDAutoSettingDevice",
+          "methods": [
+            "getDayTimeLightState"
+          ]
+        },
+        {
+          "bydauto": "bodywork.BYDAutoBodyworkDevice",
+          "methods": [
+            "getDayTimeLightState"
+          ]
+        },
+        {
+          "caradapter": "setting",
+          "methods": [
+            "getDayTimeLightState"
+          ]
+        },
+        {
+          "caradapter": "body",
+          "methods": [
+            "getDayTimeLightState"
+          ]
+        },
+        {
+          "caradapter": "cabin",
+          "methods": [
+            "getDayTimeLightState"
+          ]
+        }
+      ],
+      "write": [
+        {
+          "bydauto": "light.BYDAutoLightDevice",
+          "methods": [
+            "setDayTimeLightState"
+          ]
+        },
+        {
+          "bydauto": "setting.BYDAutoSettingDevice",
+          "methods": [
+            "setDayTimeLightState"
+          ]
+        },
+        {
+          "bydauto": "bodywork.BYDAutoBodyworkDevice",
+          "methods": [
+            "setDayTimeLightState"
+          ]
+        },
+        {
+          "caradapter": "setting",
+          "methods": [
+            "setDayTimeLightState"
+          ]
+        },
+        {
+          "caradapter": "cabin",
+          "methods": [
+            "setDayTimeLightState"
+          ]
+        }
+      ],
+      "labels": {
+        "on": [
+          1
+        ],
+        "off": [
+          2
+        ]
+      }
+    },
+    "camp.mirrorFold": {
+      "_note": "VERIFIED ON CAR 5 Dec 2026 (Camp): fold the exterior mirrors now, bodywork.BYDAutoBodyworkDevice setAutoExternalRearMirrorFoldState (returns -10 but works). 1 = folded, 2 = out; read-back confirmed both ways.",
+      "confirmMs": 5000,
+      "read": [
+        {
+          "bydauto": "bodywork.BYDAutoBodyworkDevice",
+          "methods": [
+            "getAutoExternalRearMirrorFoldedState"
+          ]
+        },
+        {
+          "caradapter": "body",
+          "methods": [
+            "getAutoExternalRearMirrorFoldedState"
+          ]
+        },
+        {
+          "caradapter": "cabin",
+          "methods": [
+            "getAutoExternalRearMirrorFoldedState"
+          ]
+        }
+      ],
+      "write": [
+        {
+          "bydauto": "bodywork.BYDAutoBodyworkDevice",
+          "methods": [
+            "setAutoExternalRearMirrorFoldState"
+          ]
+        },
+        {
+          "caradapter": "cabin",
+          "methods": [
+            "setAutoExternalRearMirrorFoldState"
+          ]
+        },
+        {
+          "caradapter": "body",
+          "methods": [
+            "setAutoExternalRearMirrorFoldState"
+          ]
+        }
+      ],
+      "labels": {
+        "folded": [
+          1
+        ],
+        "out": [
+          2
+        ]
+      }
+    },
+    "camp.clusterBrightness": {
+      "_note": "VERIFIED ON CAR 5 Dec 2026 (Camp): instrument cluster brightness, instrument.BYDAutoInstrumentDevice get/setInstrumentBrightness. Read 6 at BYD Settings 50 %; 6 -> 1 -> 6 confirmed.",
+      "confirmMs": 2000,
+      "read": [
+        {
+          "bydauto": "instrument.BYDAutoInstrumentDevice",
+          "methods": [
+            "getInstrumentBrightness",
+            "getBacklightBrightness"
+          ]
+        },
+        {
+          "caradapter": "cabin",
+          "methods": [
+            "getInstrumentBrightness"
+          ]
+        }
+      ],
+      "write": [
+        {
+          "bydauto": "instrument.BYDAutoInstrumentDevice",
+          "methods": [
+            "setInstrumentBrightness",
+            "setBacklightBrightness"
+          ]
+        },
+        {
+          "caradapter": "cabin",
+          "methods": [
+            "setInstrumentBrightness"
+          ]
+        }
+      ]
     }
   }
 }

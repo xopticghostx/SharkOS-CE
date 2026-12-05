@@ -23,12 +23,13 @@ import kotlinx.coroutines.launch
  *
  * Commands:
  *   status                                         Version, codes origin/override path, backend state, ACC, mark counts
- *   open    --es page <route>                      Jump directly to a page/tab (home, climate, controls:0|1|2, drive:0|1|2, apps, car, dashcam, settings:0..6, test, explorer)
+ *   open      --es page <route>                    Jump directly to a page/tab (home, climate, controls:0|1|2, drive:0|1|2, apps, car, dashcam, ha-tab, settings:0..7, test, explorer)
  *   marks                                          Dump persisted Settings › Test checklist marks (works / fails / later)
  *   reload                                         Hot-reload shark6_codes.json (external override file if present, else built-in)
- *   read    --es keys "k1,k2" | --es prefix "p."   Live-read signals and log raw, value, label, source, error
- *   verify  --es keys "k1,k2" [--es target "..."]  Read before -> write -> read-back -> restore original (refuses safety keys unless --ez allowSafety true)
- *   play    --es file name.wav                     Play a sound file from the app's files folder (e.g. a recorded voice command for BYD's assistant)
+ *   read      --es keys "k1,k2" | --es prefix "p." Live-read signals and log raw, value, label, source, error
+ *   ha-states [--es keys "k1,k2" | --es prefix "p."] Strictly read-only HA state & attribute/capability log (zero HA writes)
+ *   verify    --es keys "k1,k2" [--es target "..."] Read before -> write -> read-back -> restore original (refuses safety keys unless --ez allowSafety true)
+ *   play      --es file name.wav                   Play a sound file from the app's files folder (e.g. a recorded voice command for BYD's assistant)
  */
 class AdbTestReceiver : BroadcastReceiver() {
 
@@ -41,6 +42,9 @@ class AdbTestReceiver : BroadcastReceiver() {
             "open" -> handleOpen(context, intent)
             "marks" -> handleMarks(context)
             "reload" -> handleReload(context)
+            // Shows the dash cam "Record this drive?" question without needing to drive (for checking the dialog).
+            "dashcam-ask" -> c.dashcam.showAskPromptForTest()
+            "ha-states", "ha_states", "hastates" -> handleHaStates(context, intent.getStringExtra("keys"), intent.getStringExtra("prefix"))
             "read" -> {
                 val pending = goAsync()
                 val keysArg = intent.getStringExtra("keys")
@@ -86,7 +90,7 @@ class AdbTestReceiver : BroadcastReceiver() {
             }
             else -> Log.e(
                 TAG,
-                "ADB_TEST help: cmds = status | open (--es page <route>) | marks | reload | read (--es keys k1,k2 | --es prefix p.) | verify (--es keys k1,k2 [--es target v] [--ei waitMs 500] [--ez allowSafety false]) | play (--es file name.wav, from the app's files folder)",
+                "ADB_TEST help: cmds = status | open (--es page <route>) | marks | reload | ha-states ([--es keys k1,k2] [--es prefix p.]) | read (--es keys k1,k2 | --es prefix p.) | verify (--es keys k1,k2 [--es target v] [--ei waitMs 500] [--ez allowSafety false]) | play (--es file name.wav, from the app's files folder)",
             )
         }
     }
@@ -180,6 +184,40 @@ class AdbTestReceiver : BroadcastReceiver() {
             TAG,
             "ADB_TEST reload: origin=${loaded.origin} signals=${loaded.signals.size} override=${override?.absolutePath} exists=${override?.isFile == true}",
         )
+    }
+
+    /** Strictly read-only inspection of live Home Assistant entities, attributes, and parsed capabilities. Zero HA writes. */
+    private fun handleHaStates(ctx: Context, keysArg: String?, prefixArg: String?) {
+        val c = ctx.container
+        val st = c.homeAssistant.status.value
+        val all = c.homeAssistant.entities.value
+        Log.e(
+            TAG,
+            "ADB_TEST ha-states: configured=${st.configured} connected=${st.connected} endpoint=${st.endpointLabel} " +
+                "entities=${all.size} haTabVisible=${c.prefs.haTabVisible} haTabAutoShown=${c.prefs.haTabAutoShown} " +
+                "haTabCards=${c.prefs.haTabCards.size} error=${st.error}",
+        )
+        val matched = when {
+            !keysArg.isNullOrBlank() -> keysArg.split(',').map { it.trim() }.filter { it.isNotEmpty() }.mapNotNull { all[it] }
+            !prefixArg.isNullOrBlank() -> {
+                val p = prefixArg.trim().lowercase()
+                all.values.filter { it.entityId.lowercase().startsWith(p) }.sortedBy { it.entityId }.take(50)
+            }
+            else -> all.values.sortedBy { it.entityId }.take(20)
+        }
+        if (matched.isEmpty()) {
+            Log.e(TAG, "ADB_TEST ha-states: 0 matching entities (keys=$keysArg prefix=$prefixArg)")
+            return
+        }
+        for (entity in matched) {
+            val caps = com.sharkhome.launcher.homeassistant.HaCapabilities.from(entity)
+            Log.e(
+                TAG,
+                "ADB_TEST ha-entity ${entity.entityId}: state=${entity.state} display=${entity.displayValue()} " +
+                    "quick=${entity.isQuickToggle} multi=${entity.isMultiOptionControl} caps=$caps attrs=${entity.attributes}",
+            )
+        }
+        Log.e(TAG, "ADB_TEST ha-states DONE count=${matched.size}")
     }
 
     private fun handleRead(ctx: Context, keysArg: String?, prefixArg: String?) {

@@ -1,9 +1,5 @@
 package com.sharkhome.launcher.ui.components
 
-import android.Manifest
-import android.annotation.SuppressLint
-import android.content.Context
-import android.content.pm.PackageManager
 import android.util.Log
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -21,7 +17,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -29,15 +24,18 @@ import com.sharkhome.launcher.container
 import com.sharkhome.launcher.ui.C
 import org.maplibre.android.MapLibre
 import org.maplibre.android.camera.CameraPosition
+import org.maplibre.android.camera.CameraUpdateFactory
+import org.maplibre.android.geometry.LatLng
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.toArgb
-import org.maplibre.android.location.LocationComponentActivationOptions
-import org.maplibre.android.location.LocationComponentOptions
-import org.maplibre.android.location.modes.CameraMode
-import org.maplibre.android.location.modes.RenderMode
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapLibreMapOptions
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
+import kotlin.math.abs
 
 // Stadia Maps Alidade Smooth (light / dark) when a key is set in local.properties, else OpenFreeMap (no key needed).
 private val STADIA_KEY = com.sharkhome.launcher.BuildConfig.STADIA_KEY
@@ -102,27 +100,37 @@ fun VectorMap(modifier: Modifier = Modifier, zoom: Double = 14.0) {
         }
     }
 
-    // Load (or swap, when the theme changes) the style, then turn on the position arrow.
+    // Load (or swap, when the theme changes) the style, then put the camera on the car.
+    var arrowDeg by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(map, styleUrl) {
         val m = map ?: return@LaunchedEffect
         if (loadedStyle == styleUrl) return@LaunchedEffect
-        m.setStyle(Style.Builder().fromUri(styleUrl)) { style ->
+        m.setStyle(Style.Builder().fromUri(styleUrl)) { _ ->
             loadedStyle = styleUrl
-            enableLocation(ctx, m, style, zoom, accent)
-            ctx.container.motion.fix.value?.let { feed(m, it) }
+            lastFed = null // a new map (or style) always gets the current position straight away
+            ctx.container.motion.fix.value?.let { follow(m, it, zoom)?.let { d -> arrowDeg = d } }
         }
     }
 
-    // The arrow and camera follow the app's own GPS listener (MotionRepository). MapLibre's default location engine
-    // left one GPS listener behind every time the app came back to the front (5 stuck after two round trips, seen on
-    // the car 20 Nov 2026), and its "better fix" filter can drop fixes; GitHub #8 reported the map not following.
+    // The camera follows the app's own GPS listener (MotionRepository). MapLibre's location component is not used:
+    // its default engine left GPS listeners behind (GitHub #8, 20 Nov 2026), and its arrow animation leaked native
+    // memory on every frame on the car (4 Dec 2026: 8 MB/s even parked, 4-6 GB, then a crash; the low memory then
+    // killed BYD's CarAdapterService and BYD's own climate bar stopped working). Moving the camera doesn't leak.
     LaunchedEffect(map) {
         val m = map ?: return@LaunchedEffect
-        ctx.container.motion.fix.collect { loc -> if (loc != null) feed(m, loc) }
+        ctx.container.motion.fix.collect { loc -> if (loc != null) follow(m, loc, zoom)?.let { arrowDeg = it } }
     }
 
     Box(modifier) {
         AndroidView({ mapView }, Modifier.fillMaxSize())
+        // Position arrow, always at the centre (the camera is kept on the car), turned to the car's heading.
+        if (ctx.container.motion.fix.collectAsState().value != null) {
+            androidx.compose.foundation.Image(
+                androidx.compose.ui.res.painterResource(com.sharkhome.launcher.R.drawable.map_arrow), "Your position",
+                Modifier.align(Alignment.Center).size(24.dp).rotate(arrowDeg),
+                colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(androidx.compose.ui.graphics.Color(accent)),
+            )
+        }
         T(
             CREDIT, 10, color = C.InkMuted,
             modifier = Modifier.align(Alignment.BottomStart)
@@ -132,49 +140,32 @@ fun VectorMap(modifier: Modifier = Modifier, zoom: Double = 14.0) {
     }
 }
 
-@SuppressLint("MissingPermission")
-private fun enableLocation(ctx: Context, map: MapLibreMap, style: Style, zoom: Double, accent: Int) {
-    val fine = ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-    val coarse = ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-    if (!fine && !coarse) return
-    // A plain accent-coloured arrow: no white disc, shadow or accuracy halo, and drawn smaller than MapLibre's default.
-    val options = LocationComponentOptions.builder(ctx)
-        .gpsDrawable(com.sharkhome.launcher.R.drawable.map_arrow)
-        .foregroundTintColor(accent)
-        .backgroundTintColor(android.graphics.Color.TRANSPARENT)
-        .elevation(0f)
-        .accuracyAlpha(0f)
-        .maxZoomIconScale(0.9f)
-        .minZoomIconScale(0.6f)
-        .build()
-    runCatching {
-        val lc = map.locationComponent
-        lc.activateLocationComponent(
-            LocationComponentActivationOptions.builder(ctx, style)
-                .useDefaultLocationEngine(false)
-                .locationComponentOptions(options)
-                .build(),
-        )
-        lc.isLocationComponentEnabled = true
-        lc.cameraMode = CameraMode.TRACKING
-        lc.renderMode = RenderMode.GPS
-        lc.zoomWhileTracking(zoom)
-    }.onFailure { Log.e("SharkMap", "location component failed", it) }
-}
-
 private var lastMapLog = 0L
+private var lastFed: android.location.Location? = null
+private var lastFedAt = 0L
 
-/** Moves the position arrow (and the tracking camera) to [loc], once the location component is switched on. */
-private fun feed(map: MapLibreMap, loc: android.location.Location) {
-    runCatching {
-        val lc = map.locationComponent
-        if (!lc.isLocationComponentActivated || !lc.isLocationComponentEnabled) return
-        lc.forceLocationUpdate(loc)
-        val now = android.os.SystemClock.elapsedRealtime()
-        if (now - lastMapLog > 10_000L) {
-            lastMapLog = now
-            // Rounded to about 1 km so the log never holds an exact position.
-            Log.e("SharkMap", "fix fed: %.2f,%.2f speed=%.0f km/h bearing=%.0f".format(loc.latitude, loc.longitude, loc.speed * 3.6f, loc.bearing))
-        }
-    }.onFailure { Log.e("SharkMap", "feed failed", it) }
-}
+/**
+ * Moves the camera to [loc] (heading up while driving) and returns the arrow's rotation on screen, or null when the
+ * fix is skipped. Parked, the fix barely changes, so it is only passed on when the car moved or turned, or every 30 s:
+ * the map then stays still and Home doesn't redraw for nothing.
+ */
+private fun follow(map: MapLibreMap, loc: android.location.Location, zoom: Double): Float? = runCatching {
+    val prev = lastFed
+    val now = android.os.SystemClock.elapsedRealtime()
+    if (prev != null && now - lastFedAt < 30_000L && prev.distanceTo(loc) < 3f &&
+        abs(((loc.bearing - prev.bearing + 540f) % 360f) - 180f) < 5f
+    ) return null
+    lastFed = loc
+    lastFedAt = now
+    val moving = loc.hasBearing() && loc.hasSpeed() && loc.speed * 3.6f >= 8f
+    val camBearing = if (moving) loc.bearing.toDouble() else map.cameraPosition.bearing
+    val pos = CameraPosition.Builder().target(LatLng(loc.latitude, loc.longitude)).bearing(camBearing).zoom(zoom).build()
+    if (prev == null) map.moveCamera(CameraUpdateFactory.newCameraPosition(pos))
+    else map.easeCamera(CameraUpdateFactory.newCameraPosition(pos), 900)
+    if (now - lastMapLog > 10_000L) {
+        lastMapLog = now
+        // Rounded to about 1 km so the log never holds an exact position.
+        Log.e("SharkMap", "fix fed: %.2f,%.2f speed=%.0f km/h bearing=%.0f".format(loc.latitude, loc.longitude, loc.speed * 3.6f, loc.bearing))
+    }
+    ((if (loc.hasBearing()) loc.bearing.toDouble() else camBearing) - camBearing).toFloat()
+}.onFailure { Log.e("SharkMap", "follow failed", it) }.getOrNull()

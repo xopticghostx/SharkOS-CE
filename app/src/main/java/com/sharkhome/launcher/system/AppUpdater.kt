@@ -136,7 +136,17 @@ class AppUpdater(
         }
     }
 
-    fun downloadUpdate(release: GitHubRelease) {
+    /** 1-tap update: installs immediately if already downloaded, otherwise downloads and installs automatically. */
+    fun downloadAndInstall(release: GitHubRelease) {
+        val cur = _state.value
+        if (cur is State.ReadyToInstall && cur.release.tagName == release.tagName && cur.apkFile.isFile) {
+            installApk(release, cur.apkFile)
+            return
+        }
+        downloadUpdate(release, autoInstall = true)
+    }
+
+    fun downloadUpdate(release: GitHubRelease, autoInstall: Boolean = false) {
         val asset = release.apkAsset ?: run {
             _state.value = State.Error("Release ${release.tagName} does not attach an .apk file")
             return
@@ -191,6 +201,9 @@ class AppUpdater(
                     part.delete()
                 }
                 _state.value = State.ReadyToInstall(release, target)
+                if (autoInstall) {
+                    installApk(release, target)
+                }
             } catch (t: Throwable) {
                 Log.e(TAG, "Download failed", t)
                 _state.value = State.Error("Download failed: ${t.message ?: t.javaClass.simpleName}")

@@ -1,5 +1,6 @@
 package com.sharkhome.launcher
 
+import androidx.compose.ui.graphics.toArgb
 import android.app.Application
 import android.content.Context
 import android.content.Intent
@@ -35,7 +36,15 @@ class SharkOsCeApp : Application() {
 }
 
 class AppContainer(val app: Application) {
-    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    /**
+     * App-wide scope for the pollers and repositories. The handler logs an uncaught exception instead of letting it kill the
+     * launcher (a crash on a head unit drops the driver to BYD's own home screen); the long-running loops also catch their own
+     * errors so one bad read doesn't stop them for good.
+     */
+    val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default +
+            kotlinx.coroutines.CoroutineExceptionHandler { _, t -> android.util.Log.e("SharkCrash", "uncaught in app scope: $t", t) },
+    )
     val prefs = Prefs(app)
     @Volatile var codes: CarCodes = CarCodes.load(app)
         private set
@@ -55,21 +64,59 @@ class AppContainer(val app: Application) {
     val motion = MotionRepository(app, prefs)
     val apps = AppsRepository(app, prefs)
     val nav = NavLauncher(app, prefs)
-    val weather = com.sharkhome.launcher.weather.WeatherRepository(scope, motion)
+    val weather = com.sharkhome.launcher.weather.WeatherRepository(app, scope, motion, prefs)
+    val homeAssistant = com.sharkhome.launcher.homeassistant.HomeAssistantRepository(scope, prefs)
+    val haSetupServer = com.sharkhome.launcher.homeassistant.HaSetupServer(scope, prefs, homeAssistant)
     val explorer = CarExplorer(app, scope, carAdapter, bydAuto)
     val startupMemory = StartupMemory(scope, vehicle, prefs)
     val adb = com.sharkhome.launcher.system.LocalAdb(app).also { audio.adb = it; media.adb = it }
     val updater = com.sharkhome.launcher.system.AppUpdater(app, scope, prefs, adb)
-    val dashcam = com.sharkhome.launcher.dashcam.DashCamEngine(app, scope, adb, vehicle)
+    val dashcam = com.sharkhome.launcher.dashcam.DashCamEngine(app, scope, adb, vehicle) { motion.fix.value }
+
+    val topBarIcon = com.sharkhome.launcher.system.TopBarIcon(app, scope, dashcam, adb)
 
     init {
+        topBarIcon.start()
         // Keeps the cluster (second) screen widgets fed with live car data, whichever screen is open.
         // Installs/updates the bundled wake helper a little after start-up (silent, over the head unit's own adb).
         scope.launch { kotlinx.coroutines.delay(25_000); updater.ensureHelperInstalled() }
-        com.sharkhome.launcher.car.TestLabBridge.configure(app, scope) {
+        com.sharkhome.launcher.car.CampMode.configure(app, scope)
+        com.sharkhome.launcher.car.TestLabBridge.configure(app, scope, theme = {
+            // The cluster always uses a dark palette from the design tokens (Shark blue when that theme is chosen) and the accent.
+            val p = if (prefs.themeMode == "shark") com.sharkhome.launcher.ui.Palette.Shark else com.sharkhome.launcher.ui.Palette.Dark
+            fun argb(c: androidx.compose.ui.graphics.Color) = c.toArgb()
+            com.sharkhome.launcher.car.ClusterTheme(
+                bg = argb(p.surface), card = argb(p.surfaceCard), edge = argb(p.lineStrong), ink = argb(p.ink), muted = argb(p.inkMuted),
+                track = argb(p.track), accent = prefs.accent.toInt(), ok = argb(p.ok), warn = argb(p.warn), alert = argb(p.alert),
+            )
+        }) {
             val r = vehicle.readings.value
             val gear = r["vehicle.gear"]?.raw?.let { vehicle.labelFor("vehicle.gear", it) }
-            com.sharkhome.launcher.car.ClusterData.from(r, gear, motion.motion.value)
+            val np = media.nowPlaying.value
+            val base = com.sharkhome.launcher.car.ClusterData.from(r, gear, motion.motion.value).copy(
+                mediaTitle = np?.title?.takeIf { it.isNotBlank() }, mediaArtist = np?.artist?.takeIf { it.isNotBlank() },
+                mediaProgress = np?.takeIf { it.durationMs > 0 }?.let { (it.positionMs.toFloat() / it.durationMs).coerceIn(0f, 1f) },
+                mediaPlaying = np?.playing == true,
+            )
+            val bridge = com.sharkhome.launcher.car.TestLabBridge
+            val wantHa = bridge.layout.value.any { it.widget == com.sharkhome.launcher.car.ClusterWidget.HOME_ASSISTANT }
+            homeAssistant.clusterVisible = wantHa && bridge.presenting.value
+            if (!wantHa) base else {
+                if (prefs.haConfigured) homeAssistant.start()
+                val all = homeAssistant.entities.value
+                val ids = bridge.haEntities.value.ifEmpty { prefs.haDefaultEntities }.take(bridge.MAX_HA)
+                val rows = ids.mapNotNull { all[it] }.map {
+                    com.sharkhome.launcher.car.ClusterHaRow(it.name, it.displayValue(), alert = it.isAlert, unavailable = it.isUnavailable)
+                }
+                val note = when {
+                    !prefs.haConfigured -> "Set up Home Assistant in Settings"
+                    all.isEmpty() -> homeAssistant.status.value.error ?: "Connecting to Home Assistant…"
+                    ids.isEmpty() -> "Pick entities in the Cluster tab"
+                    rows.isEmpty() -> "Those entities aren't in Home Assistant"
+                    else -> null
+                }
+                base.copy(ha = rows, haNote = note)
+            }
         }
     }
 }
@@ -107,6 +154,10 @@ class NavLauncher(private val ctx: Context, private val prefs: Prefs) {
     /** Opens the Android Auto projection screen (ThunderSoft). */
     fun openAndroidAuto(split: Boolean = false): Boolean =
         launch(Intent().setClassName("com.ts.androidauto.app", "com.ts.androidauto.app.display.AapActivity"), split)
+
+    /** Opens the Apple CarPlay projection screen (ThunderSoft, verified from ts-carplay-app.apk). */
+    fun openCarPlay(split: Boolean = false): Boolean =
+        launch(Intent().setClassName("com.ts.carplay.app", "com.ts.carplay.app.ui.display.view.CarPlayDisplayActivity"), split)
 
     /** Starts [i] full screen, or in split screen next to SharkOS-CE. Returns false if nothing could be started. */
     private fun launch(i: Intent, split: Boolean): Boolean {

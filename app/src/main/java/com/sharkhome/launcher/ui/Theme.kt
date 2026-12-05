@@ -217,7 +217,7 @@ fun SharkTheme(accent: Color, dark: Boolean, shark: Boolean = false, content: @C
  * wider instead (the flexible columns take the extra width) rather than squashing the cards.
  */
 @Composable
-fun DesignCanvas(content: @Composable BoxScope.() -> Unit) {
+fun DesignCanvas(fontScale: Float = 1f, content: @Composable BoxScope.() -> Unit) {
     BoxWithConstraints(Modifier.fillMaxSize().background(C.Bg)) {
         val wPx = constraints.maxWidth.toFloat()
         val hPx = constraints.maxHeight.toFloat()
@@ -225,10 +225,28 @@ fun DesignCanvas(content: @Composable BoxScope.() -> Unit) {
         // size and the home screen reflows into fewer columns, instead of the whole UI shrinking.
         val fullWidth = wPx / hPx >= (1920f / MIN_HEIGHT) * 0.9f
         val scale = if (fullWidth) minOf(wPx / 1920f, hPx / MIN_HEIGHT) else hPx / MIN_HEIGHT
-        CompositionLocalProvider(LocalDensity provides Density(scale, 1f)) {
+        CompositionLocalProvider(LocalDensity provides Density(scale, fontScale)) {
             Box(Modifier.size((wPx / scale).dp, (hPx / scale).dp), content = content)
         }
     }
+}
+
+/** Text scale for the Small / Normal / Large / Extra large setting (Small = the original size, Normal the default). */
+val FontScales = floatArrayOf(1f, 1.25f, 1.4f, 1.55f)
+
+/** Size scale for the sidebar and slide-out menu for the same four steps. */
+val UiScales = floatArrayOf(1f, 1.3f, 1.45f, 1.6f)
+
+val SizeLabels = listOf("Small", "Normal", "Large", "Extra large")
+
+/**
+ * Draws [content] (dp and sp both) [factor] times bigger or smaller; used for the sidebar and menu drawer.
+ * Their text follows [factor] only, not the global Font size, so labels can't outgrow the sidebar.
+ */
+@Composable
+fun UiScale(factor: Float, content: @Composable () -> Unit) {
+    val d = LocalDensity.current
+    CompositionLocalProvider(LocalDensity provides Density(d.density * factor, 1f)) { content() }
 }
 
 /** Smallest canvas height the home screen is laid out for (status bar 80 + cards + margin). */

@@ -107,7 +107,10 @@ Without both `_GET` and `_SET` permissions, `BYDAuto*Device` setters silently fa
 | **Speed Limit Change Prompt Tone** *(verified 16 Nov)* | `advanced.speedLimitTone` | `caradapter.assist.getTsrLitSpdChgSwitchState()`<br>**Read**: `0` = Tone on, `1` = Tone off (inverted) | `caradapter.assist.setTsrLitSpdChgSwitchState(int)`<br>**Write**: `2` = On, `1` = Off | Same 3-5 s delay. All three sit under ADAS > Safety Assist > Traffic Sign Recognition. |
 | **Driver Monitoring (DMS)** | `advanced.driverMonitoring` | `caradapter.assist.getDmsSwitchStatus()`<br>`bydauto.dipilot.BYDAutoDiPilotDevice.getDmsSwitchStatus()`<br>**Read**: `1` = On, `2` (or `0`) = Off | `bydauto.dipilot.BYDAutoDiPilotDevice.setDmsSwitchStatus(int)`<br>`caradapter.assist.setDmsSwitchStatus(int)`<br>**Write**: `1` = On, `2` = Off | Note: `BYDAutoDmsDevice.setDmsSwtichStatus` (with BYD's typo `Swtich`) is a `void` method on `DmsSettingsManager` that did not flip the CAN signal; `BYDAutoDiPilotDevice.setDmsSwitchStatus` works immediately. |
 | **Child Presence Detection (CPD)** | `advanced.childPresence` | `caradapter.assist.getCpdStatus()`<br>`bydauto.dipilot.BYDAutoDiPilotDevice.getCpdStatus()`<br>**Read**: `1` (or `3`) = On, `2` (or `0`) = Off | `bydauto.dipilot.BYDAutoDiPilotDevice.setCpdStatus(int)`<br>`caradapter.assist.setCpdStatus(int)`<br>**Write**: `1` = On, `2` = Off | Confirmed on vehicle. Also see `caradapter.assist.getCpdDelayStatus()`. |
-| **Full-screen Dash Map** | `advanced.dashMap` | `bydauto.instrument.BYDAutoInstrumentDevice.getInsNaviDisplayMode()`<br>**Read**: `1` (or `0`) = Simple, `2` = Full screen | `bydauto.instrument.BYDAutoInstrumentDevice.setInsNaviDisplayMode(int)`<br>**Write**: `1` = Simple, `2` = Full screen | Disassembled from `BydCarSettings` `InstrumentFragment` (`buttonIndex + 1`). Requires `BYDAUTO_INSTRUMENT_SET`. Sends command via `ClusterCommManager`. |
+| **Full-screen Dash Map** | `advanced.dashMap` | `bydauto.instrument.BYDAutoInstrumentDevice.getInsNaviDisplayMode()`<br>**Read**: `4` = Full (verified 5 Dec 2026; the UI has OFF / Simple / Full). `moet_extension_navi_display_mode` (Settings.Global) mirrors it. `navigation_pop_info` in logcat (QnxMessageCenter, com.ts.qnxapp) says whether the map holds the cluster: OPEN_NAVI_FULL, OPEN_NAVI_SIMPLE, CLOSE_*, MAP_NOT_ATTIVE, MAP_NOT_AGREED (BYD navigation not started) | `bydauto.instrument.BYDAutoInstrumentDevice.setInsNaviDisplayMode(int)`<br>**Write**: `1` = Simple, `2` = Full screen | Disassembled from `BydCarSettings` `InstrumentFragment` (`buttonIndex + 1`). Requires `BYDAUTO_INSTRUMENT_SET`. Sends command via `ClusterCommManager`. |
+| **Daytime running lights** | `camp.drl` | `bydauto.light.BYDAutoLightDevice.getDayTimeLightState()`<br>**Read**: `1` = on, `2` = off | `setDayTimeLightState(int)` same encoding | Verified 5 Dec 2026 (write, read-back, restore). Used by Camp. |
+| **Fold mirrors now** | `camp.mirrorFold` | `bydauto.bodywork.BYDAutoBodyworkDevice.getAutoExternalRearMirrorFoldedState()`<br>**Read**: `1` = folded, `2` = out | `setAutoExternalRearMirrorFoldState(int)` same encoding; returns -10 but works | Verified 5 Dec 2026 both ways. Used by Camp. |
+| **Cluster brightness** | `camp.clusterBrightness` | `bydauto.instrument.BYDAutoInstrumentDevice.getInstrumentBrightness()`<br>**Read**: 6 at BYD Settings 50 % | `setInstrumentBrightness(int)`; 1 = dimmest seen | Verified 5 Dec 2026 (6 to 1 to 6). Used by Camp. |
 
 ---
 
@@ -241,6 +244,11 @@ On the BYD Shark 6 (DiLink 5.0), ThunderSoft's Android Auto (`com.ts.androidauto
     - `cmd = 64` (`0x40`): Play / Pause
     - `cmd = 4` (`0x04`): Next track
     - `cmd = 8` (`0x08`): Previous track
+- **CarPlay video / projection (2 Dec 2026, from the bytecode, not yet tested with an iPhone; full detail in `CARPLAY_REFERENCE.md`):**
+  - `ICarPlayServiceManager.setSurface(Surface, screenType)`: `0` = main, `1` = cluster (the stock `NavigationProxy` already uses `1` for the cluster map). The service keeps one surface per screenType, and `setSurface(null, t)` from any client hides it.
+  - Video focus: `0` = CarPlay (the stock app then starts `CarPlayDisplayActivity`, action `DeviceAsk`), `1` = NATIVE, `2` = NATIVE_HOME (the stock activity finishes). 6 s after a surface is given with no projection running, the service sends focus back to `1`.
+  - `requestUi(launchMode)`: 0 normal, 1 map, 2 music, 3 phone, 4 now playing. `sendCarPlayKey` HID codes: 31 home, 37 back, 21 Siri, 32-36 media.
+  - Logs: tag `CarPlay` (W/E only on this unit).
 
 
 ---
@@ -275,7 +283,35 @@ All 12 signals below were verified live on the car (`192.168.50.159:5555`, ACC o
   - `trip.bKm`: `caradapter.general.getMileageNumberTwo()` (`7784.2 km` on 20 Nov 2026)
 - Display on/off events: bind `com.ts.appservice.power/.CarPowerService` (action `com.ts.intent.action.ts.carpower`), `ICarPowerBinder` transaction `1` = register listener (interface token + strong binder). Listener `com.ts.lib.power.ICarPowerEventListener` gets transaction `4` with ints (type, panel, value); type `2` + panel `1` = main display, value `1` = on, `2` = off.
 - Broadcast `com.byd.autoservice.ACTION_POWER` with boolean extra `power_mode` (true = on) is also sent on wake.
+  DashCam treats `power_mode=false` as "car off" and stops recording (tested 24 Nov 2026 with a broadcast sent only to
+  SharkOS-CE; whether BYD really sends `false` at switch-off is still to be confirmed on a real power-off).
 - SharkOS-CE's `wakehelper` module (package `tunein.player`) uses this to restart SharkOS-CE after standby.
+- `BYDAutoBodyworkDevice.getPowerLevel()` read `2` on 24 Nov 2026 (parked in P, screen on). Other values not read yet;
+  DashCam only uses a *drop* to `<= 1` since recording started as a car-off fallback.
+
+### Persistent logs that survive a factory reset
+
+- `com.byd.logtools` keeps logs per power cycle in `/log/cycle_<N>/` (partition `log_android`, about 15 cycles kept):
+  `logcat.txt*.gz`, `mcuspi.log.*.gz`, and on a clean cycle end `kernel.txt*.gz` / `sysinfo.txt*.gz`. The shell can
+  enter `/log` but not list it; files with mode `rwxrwx---` (group `shell`) and `mcuspi` (`rw-rw-rw-`) can be read with
+  `adb exec-out cat`, while `rw-------` files (the live cycle, and a cycle that ended abruptly) can't.
+- Boot reason history: `getprop persist.sys.boot.reason.history`; `ro.boot.bootreason` `shutdown,carpower` = car power.
+  `persist.sys.disable_rescue` is `true` (RescueParty off) and `ro.init.fatal_reboot_target` is unset.
+
+### Factory reset on 24 Nov 2026 (cause not found)
+
+- The unit rebooted abruptly at 10:54:22 (last `mcuspi` entry, adb dropped) while the DashCam recorder and live view
+  were running, about 2 minutes after a 45 s `kill -STOP` test had crashed `media.hwcodec`. Recovery then wiped `/data`;
+  cycle 4999 (to 11:02) was a fresh first boot. The last logcat of cycle 4998 (`/log/cycle_4998/logcat.txt.gz`,
+  10:53–10:54) is `system`-only; it needs BYD's log export. Evidence copied to `.claude/proof/reset-2026-11-24/`.
+- Never freeze (`kill -STOP`) or force-kill a process holding hardware encoders on this unit again.
+
+### Hardware video encoder (DashCam)
+
+- H.264 encode is `c2.qti.avc.encoder` in `media.hwcodec`, a front end to the QNX hypervisor video service (`HYP_VIDEO`
+  log tag). If a client holding encoders is frozen and then SIGKILLed, `media.hwcodec` can crash and restart; for about
+  a minute afterwards new encoders fail with `-10000` / `-38` or stall (seen 24 Nov 2026 after a 45 s `kill -STOP` test).
+  It recovered on its own; the recorder rebuilds encoders rather than spinning.
 
 ---
 
@@ -289,7 +325,7 @@ Added to `shark6_codes.json` (READ ONLY), values read 8 Nov parked & charging:
 | motor.frontRpm / rearRpm | `cloud.getDriverMotorSpeed(1 / 2)` | 14999 / 29999 stopped => zero = 15000 / 30000 (offsets applied); scale unverified |
 | motor.frontTorque / rearTorque | `cloud.getDriverMotorTorque(1 / 2)` | 5000 / 0 stopped (front offset -5000 applied) |
 | motor.frontTemp / rearTemp | `cloud.getDriverMotorTemperature(1 / 2)` | 0 / -4 (units?) |
-| drive.mode | `setting.getDriveMode()` | 1 = Normal |
+| drive.mode | `setting.getDriveMode()` | 1 = Normal, 2 = Eco (both verified 4 Dec 2026 by switching); Sport 3 unverified |
 | drive.regenLevel | `setting.getEnergyFeedback()` | 2 = High |
 | chassis.autoHold | `bydauto adas.getAVHState()` / `assist.getAutoParkingState()` | 0 when OFF |
 | chassis.stability | `assist.getElecCarBodyStablySysState()` | 0 when ON. Safety system: never write |
@@ -334,7 +370,7 @@ BYD's quick-settings tile `com.android.systemui.qs.tiles.carcontrol.EspOff` (in 
 BydCarSettings also has `setTerrainModeAebOffConfirm` and a Wading/Sand risk dialog: those terrain modes switch AEB off with BYD's own confirmation, so SharkOS-CE never writes Wading or Sand.
 
 ### Terrain mode codes (verified 14 Nov 2026, scroll wheel on the car)
-`caradapter.setting.getGoalRoadMode`: **Normal 1, Snow 2, Mud 3, Sand 4, Mountain 5**. Eco and Sport leave it at 1 (they are `getDriveMode`: Eco 0, Normal 1, Sport 2). Wading code not seen (switched on in BYD settings). SharkOS-CE only displays terrain; it does not write it.
+`caradapter.setting.getGoalRoadMode`: **Normal 1, Snow 2, Mud 3, Sand 4, Mountain 5**. Eco and Sport leave it at 1 (they are `getDriveMode`: Normal 1 and Eco 2 verified 4 Dec 2026, Sport 3 assumed). Wading code not seen (switched on in BYD settings). SharkOS-CE only displays terrain; it does not write it.
 
 ### Verified by comparing BYD's own screens with raw reads (14 Nov 2026)
 | Setting | BYD screen | `getXxx` raw | write via `bydauto.setting.BYDAutoSettingDevice` |
@@ -355,6 +391,11 @@ Other BYD apps: Rage Mode `com.byd.dlc.drivingmode/com.byd.drivingmode.MainActiv
 - Always stop, close and uninitialize; never take the master role. The 360° app (`com.byd.avm`) blanks `screencap`.
 - Code: `app/src/main/cpp/sharkcam.cpp` (`sc list | snap | record`), `dashcam/DashCamEngine.kt`, `ui/screens/DashCamScreen.kt`. Reference for the approach: the OverDrive project's Shark 6 / DiLink 5 support (PR #316).
 
+## Displays (read with `dumpsys display`, 29 Nov 2026)
+
+- **Display 0 "Built-in Screen"**: 1920×1080 @ 60 Hz, density 240, internal. Apps get 1920×990 (BYD's status bar takes the rest).
+- **Display 1 "HDMI Screen" (the instrument cluster)**: **1920×720 @ 60 Hz**, density 213 (about 320 dpi), external, `FLAG_PRESENTATION`, `FLAG_SECURE`, layer stack 1, unique id `local:3`, port 3. Single mode (id 2). Apps get the full 1920×720.
+
 ## Calls BYD's own voice assistant makes (read from its APK, 21 Nov 2026; NOT yet tried on the car)
 
 Source: `/product/app/BydVoice/BydVoice.apk` (`com.byd.vrassistant`), classes `com.byd.vrassistant.conversation.*Helper` (HvacSetStateHelper, VehicleBasicHelper, BydSdkHelper, ...). It calls the same `android.hardware.bydauto.*` devices SharkOS-CE uses, so the helpers are a source of write calls. Pulled with `adb pull`, disassembled with build-tools `dexdump -d`.
@@ -362,6 +403,8 @@ Source: `/product/app/BydVoice/BydVoice.apk` (`com.byd.vrassistant`), classes `c
 - **Windows (VERIFIED ON THE CAR 21 Nov 2026 for the front-left window):** `bodywork.BYDAutoBodyworkDevice.setWindowControlState(int[4])`. Sent `[1,0,0,0]` -> returned 0, window opened (caradapter `getWindowOpenPercentLeftFront` read 9, 88, 97 as it travelled; it is a slow move, so read-back needs ~8 s and the generic confirm reports false); `[2,0,0,0]` closed it again (back to 0). The percent read is 0-100. The rear-left small-gap code `5` returned 0 but the percent read stayed 0, so it is unconfirmed. Array index 0 = front left, 1 = front right, 2 = rear left, 3 = rear right; value 0 = leave alone. Codes from the requested percentage: `>90` -> `1` (open), `<5` -> `2` (close), `40-60` -> `4` (half), `5-20` -> `5` (small gap); other percentages are refused ("UNSUPPORTED"). It refuses while the window lock / child lock is on, and reads current state with `getWindowState(1..4)`.
 - **Recirculate:** `ac.BYDAutoAcDevice.setAcCycleMode(1, 1)` / `(1, 0)` (the first argument is `1` here, BYD's climate app sends `0`); reads `getAcCycleMode()` first. Second argument `1` = recirculate, `0` = fresh, matching the corrected 21 Nov encoding.
 - **Other writes in the same helpers:** `setAcControlMode(II)`, `setRearAcControlMode(II)`, `setAcCompressorMode(II)`, `setAcTemperatureControlMode(II)`, `setAcWindMode(II)`, `setAcMaxCoolingState(I)`, `setAcDefrostState(III)`, `setSeatHeatingState(II)` / `setSeatVentilatingState(II)`, `setSteeringWheelHeatingState(I)`, `setQuickCleanAirState(I)`, `doorlock.setDoorLockStatus(II)`, `doorlock.setRearWindowLock(I)` (1 = ... 2 = lock on, see helper), `setting.setHudState(I)`, `setScreenRotation(I)`, `fragrance.setFragranceConcentration(I)`, `energy.setOperationMode(I)`.
-- The assistant's engine is Cerence ARK (`cerence.ark.assistant.*`); its controller domain `vehiclecontrol` also has interior light, camera, drive/road mode and rear-tray (`voiceCtlBackDoor(1)` open, `(3)` close, `getBackDoorCurState` read; decoded only, not tried) handlers. The Shark 6 is a ute: no sunroof, boot or adjustable rear windows.
+- The assistant's engine is Cerence ARK (`cerence.ark.assistant.*`); its controller domain `vehiclecontrol` also has interior light, camera, drive/road mode and rear-tray (`voiceCtlBackDoor(1)` open, `(3)` close, `getBackDoorCurState` read; decoded only, not tried) handlers. The Shark 6 is a dual-cab ute: no sunroof or boot, **but it DOES have rear passenger windows** (so indices `2`/`3` of `setWindowControlState(int[4])` and `setRearWindowLock` are relevant — rear-window open/close still needs live car verification).
+- **Central door lock / unlock (VERIFIED ON THE CAR 22 Nov 2026):** `bodywork.BYDAutoBodyworkDevice.setAllDoorsLock(int)` — `2` = lock, `1` = unlock (`confirmed=true` in both directions via `caradapter.body.getDoorLockStatusRightFront`; note `BYDAutoDoorLockDevice.setDoorLockStatus(area, status)` only handles child-lock areas 6 and 7, not central locks).
+- **Mobile data toggle (decoded from `BydCarSystemUI` `NetworkControllerImpl.setMobileDataEnabled`, 22 Nov 2026; NOT YET VERIFIED ON THE CAR):** BYD's Cellular Data quick-settings tile writes `Settings.Global` key `persist.mobile.network.switch` (inverted: `"0"` = ON, `"1"` = OFF), while `OtaSdkManager` (`OtaTsUpdateService`) also exposes `setMobileNetworkState(boolean)` / `enableSimcardNetwork(int)`. That is why `svc data` / `TelephonyManager` had no effect.
 
 Full write-up and how to use it: [docs/BYD_VOICE_ASSISTANT.md](docs/BYD_VOICE_ASSISTANT.md).

@@ -117,7 +117,33 @@ class AudioRepository(
         runCatching { Settings.Global.getString(ctx.contentResolver, key)?.trim()?.toIntOrNull() }.getOrNull()
 
     fun refreshSound() {
-        _sound.value = BydSound(readGlobalInt(PRESET_KEY), readGlobalInt(FOCUS_KEY))
+        val preset = readGlobalInt(PRESET_KEY)
+        val focus = readGlobalInt(FOCUS_KEY)
+        // adb is set by the container after construction (init calls this first): then only the Settings copy is used.
+        if ((preset != null && focus != null) || adb == null) { _sound.value = BydSound(preset, focus); return }
+        // On 4 Dec 2026 both Settings.Global keys were gone (null in every table), so the card said "Unknown". The car's
+        // enhanced audio service still reports the live values in its dump, which the app's own shell may read.
+        volScope.launch {
+            val live = readSoundFromDump()
+            _sound.value = BydSound(preset ?: live?.preset, focus ?: live?.focus)
+        }
+    }
+
+    /**
+     * Reads the live Dynaudio preset and sound field focus from `dumpsys car_service --services CarEnhancedAudioService`:
+     * "Preset [Dyna Effect Original]: (1) is current" and control "[Dyna Sound Field Focus] ... current 0=All Car".
+     * The indexes are the same codes as [BydSound.PRESETS] / [BydSound.FOCUS] (Original = BYD's "Acoustic").
+     */
+    private suspend fun readSoundFromDump(): BydSound? {
+        val a = adb ?: return null
+        return runCatching {
+            if (a.state.value != com.sharkhome.launcher.system.LocalAdb.State.CONNECTED && !a.connect()) return null
+            val out = a.shell("dumpsys car_service --services CarEnhancedAudioService").output
+            val preset = Regex("""Preset \[[^\]]*\]: \((\d+)\) is current""").find(out)?.groupValues?.get(1)?.toIntOrNull()
+            val focusBlock = out.substringAfter("[Dyna Sound Field Focus]", "").substringBefore("Index ")
+            val focus = Regex("""current (\d+)=""").find(focusBlock)?.groupValues?.get(1)?.toIntOrNull()
+            BydSound(preset, focus)
+        }.onFailure { Log.e(TAG, "Dynaudio dump read failed: $it") }.getOrNull()
     }
 
     private fun initCarAudio() {
@@ -210,6 +236,12 @@ class AudioRepository(
 
     /** Set by the app container: the head unit's own adb, used to press the volume keys. */
     @Volatile var adb: com.sharkhome.launcher.system.LocalAdb? = null
+        set(v) {
+            field = v
+            // BYD's picker no longer writes a Settings key we can watch, so re-read the live Dynaudio values now and every 20 s.
+            if (v != null && soundPoll == null) soundPoll = volScope.launch { while (true) { refreshSound(); kotlinx.coroutines.delay(20_000) } }
+        }
+    private var soundPoll: kotlinx.coroutines.Job? = null
     private val volScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
     private val volLock = Any()
     private var pendingSteps = 0

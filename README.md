@@ -3,7 +3,7 @@
 **A free, open-source home screen and vehicle control app for the BYD Shark 6.**
 
 [![Licence: GPL-3.0](https://img.shields.io/badge/licence-GPL--3.0-blue.svg)](LICENSE)
-![Version](https://img.shields.io/badge/version-0.6.777-orange.svg)
+![Version](https://img.shields.io/badge/version-0.7-orange.svg)
 ![Firmware: SOC_260811_S](https://img.shields.io/badge/tested%20firmware-SOC__260811__S-lightgrey.svg)
 [![Support on Ko-fi](https://img.shields.io/badge/Ko--fi-support%20the%20project-ff5e5b?logo=ko-fi&logoColor=white)](https://ko-fi.com/xopticghostx)
 
@@ -11,7 +11,7 @@
 
 | | |
 | --- | --- |
-| **What it is** | A free, open-source home screen and vehicle control app for the BYD Shark 6. Build your own dashboard from widgets, reach the car's own switches in one tap, and record with the built-in four-camera dash cam. It runs on the head unit, needs no account and sends nothing anywhere. |
+| **What it is** | A free, open-source home screen and vehicle control app for the BYD Shark 6. Build your own dashboard from widgets, reach the car's own switches in one tap, put your own widgets on the instrument cluster, control Home Assistant, camp overnight and record with the built-in four-camera dash cam. It runs on the head unit, needs no account and sends nothing anywhere (Home Assistant and weather only talk to the servers you set up). |
 | **Works with** | BYD Shark 6 head unit, Android 11, firmware `SOC_260811_S`. This is the only version it has been tested on; other firmware is untested. |
 | **You need** | A Windows PC on the same Wi-Fi as the car (a phone hotspot works). No admin rights. |
 | **Install** | 1. Download the installer from the [latest release](https://github.com/xopticghostx/SharkOS-CE/releases/latest). 2. Switch on ADB in the car (one-off). 3. Double-click `Install SharkOS CE.bat`. [Step-by-step below](#install-on-windows). |
@@ -49,10 +49,24 @@ More detail and options: [SharkOS-CE-Installer/README.md](SharkOS-CE-Installer/R
 ## Features
 
 ### Home screen
-- **Widget grid.** Widgets sit on a 12 × 8 grid. Hold a widget to edit, drag to move it, drag the handles to resize, and pick what each widget shows.
+- **Widget grid.** Choose an 8 × 6, 12 × 8, 16 × 10 or 24 × 12 grid. Hold a widget to edit, drag to move it, drag the handles to resize, and pick what each widget shows. **Fill gaps** grows widgets into empty space.
 - **Ready-made layouts.** In edit mode, the **Layout** button switches between Default, Driver focus, Charging & climate, and Media & map.
-- **20 widgets**, including the Shark 6 vehicle card, Climate, Media, Map, Weather, Gauge, Power, Trip, Off-road, Charging, Tyres, Tow & Trailer, Quick Controls and more.
+- **23 widgets**, including the Shark 6 vehicle card, Climate, Media, Map, Weather (hourly and 7-day), Gauge, Power, Trip, Off-road, Charging, Tyres, Tow & Trailer, Quick Controls, Windows, Door Lock, Home Assistant and HA Gauge.
 - **Shark 6 visualiser** in your paint colour, with working headlights, brake lights and indicators.
+- **Android Auto and CarPlay** maps in the Map widget, with Auto / Fit / Fill scaling.
+- **Font size and Menu & sidebar size:** Small, Normal, Large or Extra large.
+
+### Instrument cluster
+- Put SharkOS CE widgets on the instrument cluster: speed & gear, power, battery & range, tyres, attitude, trip, 12 V & oil, clock, now playing, a live front or rear camera, and Home Assistant values.
+- A live preview shows exactly what the cluster shows. Resize, move and swap widgets, or pick a quick layout (Everyday, Off-road, Camera, Music).
+- Clear, Glass or Cards look, Black / Day / Night backgrounds or your own photo.
+
+### Home Assistant
+- Connect with a long-lived token. A one-time setup page lets you paste it from your phone.
+- Home Assistant widget and HA Gauge on Home, a Home Assistant tab with your own cards, and a detail popup for climate, lights, covers, media and more.
+
+### Camp mode
+- Keeps the ute powered in P overnight with the screens dark, the cluster dimmed, daytime lights off and mirrors folded, then restores everything when you finish or move out of P.
 
 ### Quick panel
 - Tap the icons at the top right, or swipe down on the status bar (full-screen mode), for a pull-down panel.
@@ -62,15 +76,17 @@ More detail and options: [SharkOS-CE-Installer/README.md](SharkOS-CE-Installer/R
 
 ### Driving
 - **Climate.** Both seats, heat and vent, fan, A/C, recirculate, airflow, demist and one-tap presets. Every change is checked against what the car reports.
-- **Quick controls & BYD settings.** Large tiles for the car's switches, window open/close, Bluetooth and screen brightness, a row of BYD convenience toggles (auto-close windows, rain wiper, courtesy light, auto lock, rear demist), driving feel, battery hold target (25 to 70 %), and a dedicated **BYD settings** tab (SAVE/SPORT memory, auto lock, rain wiper/window auto-close, courtesy light, and HUD controls).
-- **Trail mode.** Pitch and roll inclinometer, trail systems (hill descent, ESC, auto hold), 360° Camera button, compass, altitude and a topographic map.
+- **Quick controls & BYD settings.** A layout you can edit, with large tiles for the car's switches (including ESC), window open/vent/close, Bluetooth and screen brightness, a row of BYD convenience toggles (auto-close windows, rain wiper, courtesy light, auto lock, rear demist), driving feel, battery hold target (25 to 70 %), and a dedicated **BYD settings** tab (SAVE/SPORT memory, auto lock, rain wiper/window auto-close, courtesy light, and HUD controls).
+- **Trail mode.** Live front, rear and side cameras with pitch, roll, gradient, a compass, a steering guide and a horizon line; trail systems (hill descent, ESC, auto hold); traction and tyre readings; a topographic map with this trip's line, climb and descent.
 - **Towing.** Trailer mode, trailer size, a before-you-set-off checklist and one-tap towing handling.
 - **Gauges.** One large dial and five bar gauges, each showing the reading you choose.
 
 ### Dash cam
-- Records from four cameras: front, rear and both sides.
+- Records from four cameras: front, rear and both sides, only while driving. Start modes: Automatic, Ask me or Manual.
+- Live view at about 15 fps, photos (flat or fisheye), and one joined clip per drive.
 - **Save** keeps the last 1 to 15 minutes from every camera, from any screen.
-- Loop storage that replaces the oldest clips, with saved clips and trips kept.
+- Loop storage that replaces the oldest clips, with saved clips and trips kept. Save to internal storage or a USB stick.
+- A small icon in BYD's status bar shows a red dot while recording.
 
 ### Car and settings
 - **Car tab.** Tyre pressures, battery, fuel in litres, Trip A & Trip B, energy use, 12 V battery, battery health and the state of the car connection.
@@ -144,9 +160,9 @@ The project uses Gradle 8.14, Android Gradle Plugin 8.7 and Kotlin 2.1, with `mi
 
 SharkOS CE is built by one person in spare time, and it is free. Getting here took:
 
-- **97 builds**, each one installed and checked on a real Shark 6
-- **About 19,000 lines** of Kotlin written from scratch
-- **175 car signals** mapped one at a time by probing the head unit and studying how BYD's own apps talk to the car, with every verified code written up in the [technical reference](BYD_SHARK6_REFERENCE.md)
+- **Over 160 builds**, each one installed and checked on a real Shark 6
+- **About 32,000 lines** of Kotlin written from scratch
+- **184 car signals** mapped one at a time by probing the head unit and studying how BYD's own apps talk to the car, with every verified code written up in the [technical reference](BYD_SHARK6_REFERENCE.md)
 
 If SharkOS CE makes your Shark 6 better, a donation keeps the work going. **Supporters get early access to new builds** before they are released here.
 

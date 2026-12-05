@@ -451,6 +451,18 @@ private object Photo {
     val rearIndicator = Offset(813.7f, 159.4f)
 }
 
+/** Indicator flash, 0.15 to 1. Call only while an indicator is on, so nothing animates (and redraws) otherwise. */
+@Composable
+private fun blinkingAlpha(): Float {
+    val a by rememberInfiniteTransition(label = "turnIndicators").animateFloat(
+        initialValue = 0.15f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(animation = tween(380, easing = LinearEasing), repeatMode = RepeatMode.Reverse),
+        label = "blinkAlpha",
+    )
+    return a
+}
+
 /** Keeps [active] true for [holdMs] after it was last seen, so a value that flashes with the bulb still reads as "indicating". */
 @Composable
 private fun latched(active: Boolean, holdMs: Long = 1500L): Boolean {
@@ -489,16 +501,10 @@ fun CarImage(modifier: Modifier = Modifier, view: CarView = CarView.SIDE) {
     val leftTurn = latched(turn > 1 && turn and 2 != 0)
     val rightTurn = latched(turn > 1 && turn and 4 != 0)
 
-    val infiniteTransition = rememberInfiniteTransition(label = "turnIndicators")
-    val blinkAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.15f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(380, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "blinkAlpha",
-    )
+    // Only animate while an indicator is on. A transition that always runs redraws Home 60 times a second, and on
+    // this head unit every redraw leaks native memory in Android's path renderer: SharkOS reached 4-6 GB, crashed,
+    // and the low memory killed BYD's CarAdapterService, which left BYD's own climate bar dead (4 Dec 2026).
+    val blinkAlpha = if (leftTurn || rightTurn) blinkingAlpha() else 1f
 
     if (view == CarView.REAR) {
         // Rear photo (background removed). The brake version is the same size with the lamps lit,
