@@ -3791,7 +3791,7 @@
       }
     },
     "window.ctl.rearLeft": {
-      "_note": "WRITE ONLY. Index 2 of setWindowControlState(int[4]) (rear left). Same codes as the front windows (1 = open, 2 = close, 5 = small gap / vent); the index order [front left, front right, rear left, rear right] is assumed from the front pair; NOT VERIFIED ON THE CAR.",
+      "_note": "WRITE ONLY. Index 2 of setWindowControlState(int[4]) (rear left). Same codes as the front windows (1 = open, 2 = close, 5 = small gap / vent); index order [front left, front right, rear left, rear right]. VERIFIED ON THE CAR: all four windows work from the Windows card (5 Dec 2026).",
       "labels": {
         "open": 1,
         "closed": 2,
@@ -3849,7 +3849,7 @@
       }
     },
     "window.ctl.rearRight": {
-      "_note": "WRITE ONLY. Index 3 of setWindowControlState(int[4]) (rear right). Same codes as the front windows (1 = open, 2 = close, 5 = small gap / vent); the index order [front left, front right, rear left, rear right] is assumed from the front pair; NOT VERIFIED ON THE CAR.",
+      "_note": "WRITE ONLY. Index 3 of setWindowControlState(int[4]) (rear right). Same codes as the front windows (1 = open, 2 = close, 5 = small gap / vent); index order [front left, front right, rear left, rear right]. VERIFIED ON THE CAR: all four windows work from the Windows card (5 Dec 2026).",
       "labels": {
         "open": 1,
         "closed": 2,

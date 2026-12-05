@@ -64,4 +64,4 @@ More calls (rear tray, climate, seats, HUD and others) are decoded but not tried
   ```
   adb shell am broadcast --receiver-foreground -a com.intent.action.StartVoice_From_Launcher -n com.byd.vrassistant/.receiver.HardKeyReceiver
   ```
-- The Shark 6 is a ute: no sunroof, boot or adjustable rear windows, even though BYD's shared software lists them.
+- The Shark 6 is a ute: no sunroof or boot, even though BYD's shared software lists them. It does have four power windows, and all four work with `setWindowControlState`.

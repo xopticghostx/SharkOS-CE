@@ -35,7 +35,7 @@ DECODED = read from BYD's code only, NOT tried on the car.
    Value 1 = open, 2 = close, 4 = half, 5 = small gap. The assistant picks the value from the percentage you ask for:
    more than 90 -> 1, under 5 -> 2, 40 to 60 -> 4, 5 to 20 -> 5, anything else is refused ("UNSUPPORTED").
    It refuses while the window lock or child lock is on. It reads positions with getWindowState(1..4).
-   Status: VERIFIED on the front-left window: [1,0,0,0] opened it, [2,0,0,0] closed it (open % read 9, 88, 97 on the way). The other windows and codes 4 and 5 are DECODED only. The Shark 6 has no adjustable rear windows.
+   Status: VERIFIED on the front-left window: [1,0,0,0] opened it, [2,0,0,0] closed it (open % read 9, 88, 97 on the way). All four windows (index 0-3) were later confirmed working from SharkOS-CE's Windows card (5 Dec 2026). Code 4 (half) is DECODED only.
 
 2. Read a window position
    Call:   caradapter body.getWindowOpenPercentLeftFront / RightFront (and LeftRear / RightRear)
@@ -52,7 +52,7 @@ DECODED = read from BYD's code only, NOT tried on the car.
    Call:   doorlock.BYDAutoDoorLockDevice.setRearWindowLock(v);  read getDoorLockStatus(6)
    Write v = 2 -> the read shows 1. Write v = 1 -> the read shows 2. (The read is the inverse of the write.)
    In the assistant's code a read of 1 means "locked", so write 2 = lock and write 1 = unlock.
-   Status: The write/read relationship is VERIFIED on the car; which value means "locked" comes from BYD's code. No control was built (no rear windows).
+   Status: The write/read relationship is VERIFIED on the car; which value means "locked" comes from BYD's code. No control was built yet.
 
 5. Bluetooth on / off
    Call:   android.bluetooth.BluetoothAdapter.enable() / disable()
@@ -129,7 +129,7 @@ DECODED = read from BYD's code only, NOT tried on the car.
 NOT ON THE SHARK 6 (checked 21 Nov 2026): it is a ute with no sunroof and no boot/trunk. The voice engine still lists
 sunroof and trunk requests (CONTROL_SUNROOF, GET_SUNROOF_STATE, SET_TRUNK_STATE, GET_TRUNK_STATE) because it is shared across
 BYD models; on this car the trunk requests act on the rear tray, and the sunroof ones do nothing useful. The Shark 6 also has
-no adjustable rear windows. It does have rear power points; the voice assistant has no handler for them (they belong to the
+four power windows. It does have rear power points; the voice assistant has no handler for them (they belong to the
 V2L / charging side, see CHANGELOG v0.6.774 for the read-only V2L probes).
 
 Handlers still to read (names only so far): blinds/sunshade (probably unused here), interior light colour and
@@ -1707,7 +1707,7 @@ Domains not expanded here (entertainment/web/knowledge; no car control): astrolo
 10. OPEN ITEMS
 ==============================================================================
 
- - Window: front right, and the 4/5 (half / small gap) codes are untried. Rear windows do not exist on this car.
+ - Window: all four windows work (5 Dec 2026). The 4 (half) code is untried.
  - Read the remaining vehiclecontrol handlers (interior light, drive mode, road mode,
    camera, ADAS, child lock, engine sound, mirror heating; NOT sunroof or trunk, the car has neither) and decode their values (section 3).
  - Rear tray: voiceCtlBackDoor(1) opens, (3) closes (decoded only). Try it with someone at the car; the read is getBackDoorCurState.
